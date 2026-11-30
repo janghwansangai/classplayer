@@ -196,6 +196,20 @@ class PlaylistStore(QObject):
             self._touch()
         return n
 
+    def replace_path(self, old: str, new: str) -> int:
+        """이름이 바뀐 파일(통영상 탐색기)의 경로를 모든 재생목록에서 고친다. 바꾼 항목 수."""
+        import os
+        o = os.path.normcase(os.path.abspath(old))
+        n = 0
+        for pl in self.lists:
+            for it in pl.items:
+                if not it.is_link and os.path.normcase(os.path.abspath(it.target)) == o:
+                    it.target = new
+                    n += 1
+        if n:
+            self._touch()
+        return n
+
     def links(self, name: str) -> list[tuple[str, str]]:
         p = self.get(name)
         return [(i.target, i.title) for i in p.items if i.is_link] if p else []

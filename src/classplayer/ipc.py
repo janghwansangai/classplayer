@@ -24,8 +24,10 @@ def _user_tag() -> str:
 
 
 def instance_name() -> str:
-    """이미 켜진 ClassPlayer(플레이어) 와 이야기할 통로 이름."""
-    return "ClassPlayer-" + _user_tag()
+    """이미 켜진 ClassPlayer(플레이어) 와 이야기할 통로 이름. 시험 중(CLASSPLAYER_TEST_SETTINGS)에는 따로 —
+    시험용 탐색기가 사용자가 켜 둔 진짜 플레이어에 '재생'·'이름 바뀜' 을 보내지 않게 (2026-11-30 실제로 보냈음)."""
+    test = "-Test" if os.environ.get("CLASSPLAYER_TEST_SETTINGS") else ""
+    return "ClassPlayer-" + _user_tag() + test
 
 
 def explorer_name() -> str:

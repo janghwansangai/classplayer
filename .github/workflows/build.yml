@@ -149,6 +149,8 @@ jobs:
           $env:CLASSPLAYER_EXPLORER_SCROLL = "1"
           $env:CLASSPLAYER_EXPLORER_WAIT = "120"
           $env:CLASSPLAYER_EXPLORER_SHOTS = "$env:RUNNER_TEMP\explorer_shots"
+          $env:CLASSPLAYER_EXPLORER_TEST_RENAME = "1"      # 미리보기로 재생 중인 파일을 자막과 함께 이름 바꾸기 → 되돌리기
+          $env:CLASSPLAYER_EXPLORER_FORCE_ACTIVE = "1"     # 러너에서 창이 앞에 안 나와도 미리 만들기가 돌게
           $exe = (Resolve-Path dist\ClassPlayer\ClassPlayer.exe).Path
           $t = [Diagnostics.Stopwatch]::StartNew()
           & $exe --explorer $d | Tee-Object -Variable out      # 파이프로 받아야 창 프로그램이 끝날 때까지 기다린다
@@ -159,6 +161,8 @@ jobs:
           if (-not $j.ok) { throw "탐색기 자가 점검 실패" }
           if ($j.items -lt 45) { throw "항목 수가 모자람: $($j.items)" }
           if (-not $j.shell_png.ok) { Write-Warning "셸 썸네일(그림 파일) 연결 실패: $($j.shell_png | ConvertTo-Json -Compress)" }
+          if (-not $j.rename.renamed -or -not $j.rename.renamed_back -or -not $j.rename.sub_moved) { throw "이름 바꾸기 실패: $($j.rename | ConvertTo-Json -Compress)" }
+          Remove-Item Env:CLASSPLAYER_EXPLORER_TEST_RENAME
           # 하나만 뜨는지: 켜진 탐색기에 두 번째 실행이 요청을 넘기고 바로 끝나야 한다
           Remove-Item Env:CLASSPLAYER_EXPLORER_SELFTEST
           $first = Start-Process $exe -ArgumentList "--explorer", "`"$d`"" -PassThru

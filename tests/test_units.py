@@ -530,10 +530,56 @@ def test_explorer_ipc_names_and_command(monkeypatch):
     import sys as _sys
     from classplayer import ipc
     monkeypatch.delenv("CLASSPLAYER_TEST_SETTINGS", raising=False)
-    real = ipc.explorer_name()
+    real, real_player = ipc.explorer_name(), ipc.instance_name()
     monkeypatch.setenv("CLASSPLAYER_TEST_SETTINGS", "1")
     assert ipc.explorer_name() != real and ipc.explorer_name() != ipc.instance_name()
+    assert ipc.instance_name() != real_player          # 시험이 사용자가 켜 둔 플레이어에 말을 걸지 않게
     monkeypatch.setattr(_sys, "frozen", True, raising=False)
     assert ipc.self_command("--explorer", "D:\\수업") == [_sys.executable, "--explorer", "D:\\수업"]
     monkeypatch.setattr(_sys, "frozen", False, raising=False)
     assert ipc.self_command("a.mp4")[1:] == ["-m", "classplayer", "a.mp4"]
+
+
+def test_explorer_strip_order_spreads_whole_video():
+    """장면은 처음·가운데·끝부터 (일부만 만들어져도 영상 전체가 보이게). 2026-11-30 '3~4컷만 첫 부분' 신고."""
+    from classplayer.explorer.core import STRIP_FRAMES, STRIP_ORDER, strip_times
+    assert sorted(STRIP_ORDER) == list(range(STRIP_FRAMES))
+    ts = strip_times(100.0)
+    first3 = sorted(ts[i] for i in STRIP_ORDER[:3])
+    assert first3[0] < 10 and 40 < first3[1] < 60 and first3[2] > 90
+
+
+def test_explorer_rename_rules():
+    """맥·윈도우 모두에서 되는 이름만, 확장자를 지우면 원래 확장자를 붙인다."""
+    from classplayer.explorer.core import check_new_name, resolve_new_name
+    assert check_new_name("1강 화산과 지진 (도입).mp4") == ""
+    for bad in ("", "  ", "a:b.mp4", "a/b.mp4", 'a"b.mp4', "a?.mp4", "con.mp4", "LPT1.mov", "끝점.", " 앞칸.mp4",
+                "줄\nmp4", "가" * 100 + ".mp4"):
+        assert check_new_name(bad), bad
+    assert resolve_new_name("C0101.MP4", "화산 수업") == ("화산 수업.MP4", False)
+    assert resolve_new_name("C0101.MP4", "화산 수업.mp4") == ("화산 수업.mp4", False)       # 대소문자만 다름
+    assert resolve_new_name("a.mp4", "1. 화산.수업") == ("1. 화산.수업.mp4", False)       # 영상 확장자가 아닌 끝말
+    assert resolve_new_name("a.mp4", "a.mov") == ("a.mov", True)                       # 확장자 바꾸기 → 물어봄
+
+
+def test_explorer_rename_sidecar_subtitles(tmp_path):
+    from classplayer.explorer.core import sidecar_renames
+    for n in ("수업.mp4", "수업.srt", "수업.ko.srt", "수업 2.srt", "수업.txt", "새 이름.srt"):
+        (tmp_path / n).write_text("x")
+    got = sorted((p.rsplit("/", 1)[-1].rsplit("\\", 1)[-1], q.rsplit("/", 1)[-1].rsplit("\\", 1)[-1])
+                 for p, q in sidecar_renames(str(tmp_path), "수업.mp4", "새 이름.mp4"))
+    # '수업 2.srt' 는 다른 영상, '수업.txt' 는 자막 아님, '새 이름.srt' 는 이미 있어 덮어쓰지 않음
+    assert got == [("수업.ko.srt", "새 이름.ko.srt")]
+
+
+def test_playlist_replace_path(tmp_path):
+    from classplayer.library.playlist import PlaylistStore
+    st = PlaylistStore(path=tmp_path / "pl.json")
+    a = st.names()[0]
+    old = str(tmp_path / "C0101.MP4")
+    st.add(a, old, "")
+    st.add(a, "https://youtu.be/aqz-KE-bpKQ", "링크")
+    assert st.replace_path(old, str(tmp_path / "화산 수업.MP4")) == 1
+    st2 = PlaylistStore(path=tmp_path / "pl.json")
+    assert [i.target for i in st2.get(a).items][0].endswith("화산 수업.MP4")
+    assert st2.replace_path(old, "x") == 0

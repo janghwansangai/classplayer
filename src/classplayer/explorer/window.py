@@ -13,8 +13,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel, QLi
 
 from classplayer import bootstrap, ipc
 from classplayer.bootstrap import keys
-from classplayer.explorer.core import (STRIP_FRAMES, Entry, fmt_duration, fmt_size, list_folder, quality_label,
-                                       sort_entries)
+from classplayer.explorer.core import (STRIP_FRAMES, Entry, check_new_name, fmt_duration, fmt_size,
+                                       list_folder, quality_label, resolve_new_name, sidecar_renames, sort_entries)
 from classplayer.explorer.engine import ThumbEngine
 from classplayer.explorer.quicklook import QuickLook
 from classplayer.explorer.view import SIZE_DEFAULT, SIZE_MAX, SIZE_MIN, FolderModel, GridView, TileDelegate
@@ -40,6 +40,8 @@ QWidget#exbar QLineEdit {{ min-height: 30px; border-color: {LINE2}; }}
 """
 
 ROLE_PATH = Qt.ItemDataRole.UserRole + 7
+# 시험(자동 점검)에서는 창이 맨 앞이 아니어도 '활성'으로 본다 (터미널에서 띄우면 앞으로 안 나올 때가 있음)
+_FORCE_ACTIVE = bool(os.environ.get("CLASSPLAYER_EXPLORER_FORCE_ACTIVE"))
 
 
 class _Lister(QObject):
@@ -117,6 +119,8 @@ class ExplorerWindow(QMainWindow):
         self._select_after = ""
         self._keep_scroll: int | None = None
         self._hover_row = -1
+        self.last_warning = ""
+        self.last_rename: tuple[str, str, int] | None = None
         self._sort = str(q.value("explorer/sort", "name"))
         self.listed_at = 0.0
         self.list_ms = 0.0
@@ -144,6 +148,8 @@ class ExplorerWindow(QMainWindow):
         self.view.viewport_changed.connect(self._schedule_visible)
         self.view.zoom_requested.connect(self._zoom_step)
         self.view.key_action.connect(self._on_key)
+        # 이름 바꾸기: 입력칸이 닫힌 뒤에 처리 (대기열 연결)
+        self.delegate.rename_requested.connect(self._rename_file, Qt.ConnectionType.QueuedConnection)
         self.view.doubleClicked.connect(lambda ix: self.activate(ix.row()))
         self.view.selectionModel().currentChanged.connect(self._on_current)
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -276,6 +282,8 @@ class ExplorerWindow(QMainWindow):
         self._save_timer = timer(800, self._save_state)
         self._watch_timer = timer(700, self._on_folder_changed)
         self._prewarm = timer(400, self._maybe_prewarm, single=False)
+        self._prefetch_timer = timer(700, self._maybe_prefetch, single=False)
+        self._prefetch_timer.start()
         self.watcher = QFileSystemWatcher(self)
         self.watcher.directoryChanged.connect(lambda _p: self._watch_timer.start())
 
@@ -337,6 +345,23 @@ class ExplorerWindow(QMainWindow):
         if self.ql.player is None:
             self._prewarm.start()        # Space 가 바로 되게 mpv 를 미리 (사용자가 잠시 손을 뗐을 때 한 번)
 
+    def _maybe_prefetch(self) -> None:
+        """보이는 칸의 장면 넘김을 미리 만든다 — 탐색기 창이 앞에 있고(수업 화면인 플레이어를 보는 중이 아니고)
+        사용자가 0.8초 넘게 손을 떼고 썸네일 일이 없을 때만. 한 번에 한 영상, 낮은 우선순위."""
+        import time
+        active = (self.isVisible() and not self.isMinimized()
+                  and (_FORCE_ACTIVE or QApplication.applicationState() == Qt.ApplicationState.ApplicationActive))
+        if not active:
+            self.engine.set_prefetch([])
+            return
+        if time.monotonic() - self.view.last_input < 0.8 or self.view.state() == GridView.State.EditingState:
+            return
+        m = self.model
+        vis = [m.entries[r] for r in self.view.visible_rows()]
+        want = [e for e in vis if e.kind == "video" and not e.cloud and e.key not in m.failed
+                and not self.engine.strip_ready(e.key) and len(m.frames.get(e.key) or {}) < STRIP_FRAMES]
+        self.engine.set_prefetch(want)
+
     def _maybe_prewarm(self) -> None:
         """mpv 미리 만들기(맥 실측: 불러오기 0.18초는 작업 스레드지만 그동안 화면이 0.1초쯤 버벅이고, 만들기 0.02~0.09초)를
         사용자가 1.2초 넘게 조작하지 않고 썸네일 일도 없을 때 한다 → 스크롤 중에 버벅이지 않게."""
@@ -364,6 +389,7 @@ class ExplorerWindow(QMainWindow):
         self._save_state()
         self.ql.close_preview()
         self.engine.set_preview(None)
+        self.engine.set_prefetch([])
         self.engine.clear()
         self._unwatch()
         if self.quitting:
@@ -380,8 +406,10 @@ class ExplorerWindow(QMainWindow):
         QApplication.instance().quit()
 
     def _on_app_state(self, state) -> None:
-        if state != Qt.ApplicationState.ApplicationActive and self.ql.isVisible():
-            self.ql.close_preview()          # 다른 프로그램(플레이어)을 누르면 미리보기 소리가 겹치지 않게
+        if state != Qt.ApplicationState.ApplicationActive and not _FORCE_ACTIVE:
+            self.engine.set_prefetch([])     # 플레이어(수업 화면)로 가면 미리 만들기도 멈춤
+            if self.ql.isVisible():
+                self.ql.close_preview()      # 다른 프로그램(플레이어)을 누르면 미리보기 소리가 겹치지 않게
 
     def _save_state(self) -> None:
         q = self.settings.q
@@ -477,6 +505,9 @@ class ExplorerWindow(QMainWindow):
             self.navigate(self._folder, push=False, keep_view=True)
 
     def _on_folder_changed(self) -> None:
+        if self.view.state() == GridView.State.EditingState:
+            self._watch_timer.start()          # 이름을 쓰는 중이면 목록을 새로 고치지 않는다 (입력칸이 닫힘) → 뒤로 미룸
+            return
         if self.isVisible() and self._folder:
             self.navigate(self._folder, push=False, keep_view=True)
 
@@ -747,6 +778,8 @@ class ExplorerWindow(QMainWindow):
                 self.activate(ix.row())
         elif action == "back":
             self.go_back()
+        elif action == "rename":
+            self.start_rename()
         elif action == "escape":
             if self.ql.isVisible():
                 self.ql.close_preview()
@@ -811,6 +844,7 @@ class ExplorerWindow(QMainWindow):
         if e is not None and not e.is_dir:
             menu.addAction("플레이어에서 재생", lambda: self.open_in_player(e.path))
             menu.addAction("크게 미리보기 (Space)", lambda: (self._select_row(ix.row()), self.toggle_quicklook()))
+            menu.addAction("이름 바꾸기 (F2)", lambda: (self._select_row(ix.row()), self.start_rename()))
             menu.addSeparator()
         if e is not None and e.is_dir:
             menu.addAction("열기", lambda: self.navigate(e.path))
@@ -821,6 +855,132 @@ class ExplorerWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("새로 고침 (F5)", self.refresh)
         menu.exec(self.view.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------------------ 이름 바꾸기
+    def start_rename(self) -> None:
+        """고른 파일의 이름 칸을 입력칸으로 (F2 · 오른쪽 클릭). 폴더는 하지 않는다 (라이브러리 폴더 경로가 깨지지 않게)."""
+        ix = self.view.currentIndex()
+        e = self.model.entry(ix.row()) if ix.isValid() else None
+        if e is None or e.is_dir:
+            return
+        self.view.scrollTo(ix)
+        self.view.edit(ix)
+
+    def _rename_file(self, path: str, typed: str) -> None:
+        """입력칸에서 Enter: 확인하고 바꾼다. 자막 파일도 함께, 썸네일 캐시는 옮기고, 플레이어 재생목록 경로도 고친다."""
+        from PySide6.QtWidgets import QMessageBox
+        folder, old_name = os.path.split(path)
+        typed = typed.strip()
+        if not typed or typed == old_name:
+            return
+        new_name, ext_changed = resolve_new_name(old_name, typed)
+        err = check_new_name(new_name)
+        if err:
+            self._warn(f"{err}\n\n입력한 이름: {typed}")
+            QTimer.singleShot(0, lambda: (self.select_path(path), self.start_rename()))
+            return
+        if ext_changed:
+            ok = QMessageBox.question(
+                self, "이름 바꾸기",
+                f"확장자를 {os.path.splitext(old_name)[1]} 에서 {os.path.splitext(new_name)[1]} 로 바꾸면 "
+                "파일이 열리지 않을 수 있습니다.\n그래도 바꿀까요?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if ok != QMessageBox.StandardButton.Yes:
+                return
+        new_path = os.path.join(folder, new_name)
+        same_file = os.path.normcase(new_path) == os.path.normcase(path)     # 대소문자만 바꿈
+        if os.path.exists(new_path) and not same_file:
+            self._warn(f"같은 이름의 파일이 이미 있습니다:\n{new_name}")
+            QTimer.singleShot(0, lambda: (self.select_path(path), self.start_rename()))
+            return
+        # 이 파일을 읽는 것을 모두 놓는다 (윈도우는 열린 파일 이름을 바꿀 수 없다)
+        if self.ql.isVisible() and self.ql.entry is not None and os.path.normcase(self.ql.entry.path) == \
+                os.path.normcase(path):
+            self.ql.close_preview()
+        self.engine.release_path(path)
+        err_text = ""
+        import time
+        for attempt in range(5):
+            try:
+                os.rename(path, new_path)
+                err_text = ""
+                break
+            except PermissionError as ex:          # 윈도우: 다른 프로그램이 열고 있음 → 잠깐 뒤 다시
+                err_text = str(ex)
+                time.sleep(0.12 * (attempt + 1))
+            except OSError as ex:
+                err_text = str(ex)
+                break
+        if err_text:
+            self._warn("이름을 바꾸지 못했습니다. 플레이어에서 이 영상을 재생 중이거나 다른 프로그램이 "
+                       f"쓰고 있을 수 있습니다.\n다른 영상을 열거나 프로그램을 닫은 뒤 다시 해 보세요.\n\n({err_text})")
+            return
+        subs = 0
+        for a, b in sidecar_renames(folder, old_name, new_name):
+            try:
+                os.rename(a, b)
+                subs += 1
+            except OSError:
+                pass
+        self.last_rename = (path, new_path, subs)
+        self._after_rename(path, new_path)
+        self._tell_player_renamed(path, new_path)
+        msg = f"이름을 바꿨습니다: {old_name} → {new_name}"
+        if subs:
+            msg += f" (자막 {subs}개도 함께)"
+        self.statusBar().showMessage(msg, 6000)
+
+    def _warn(self, text: str) -> None:
+        """안내 대화상자. 자가 점검 중에는 멈추지 않게 기록만 한다."""
+        self.last_warning = text
+        if os.environ.get("CLASSPLAYER_EXPLORER_SELFTEST"):
+            print(f"[explorer] 안내: {text}", file=sys.stderr, flush=True)
+            return
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.warning(self, "이름 바꾸기", text)
+
+    def _after_rename(self, old_path: str, new_path: str) -> None:
+        """목록·메모리 캐시·디스크 캐시를 새 이름으로 (썸네일·장면을 다시 만들지 않게)."""
+        m = self.model
+        old = next((e for e in m.all if os.path.normcase(e.path) == os.path.normcase(old_path)), None)
+        if old is None:
+            self.refresh()
+            return
+        try:
+            st = os.stat(new_path)
+        except OSError:
+            self.refresh()
+            return
+        ne = Entry(os.path.basename(new_path), new_path, False, st.st_size, st.st_mtime, old.kind, old.cloud)
+        self.engine.move_cache(old.key, ne.key)
+        for cache in (m.thumbs, m.frames):
+            if old.key in cache:
+                cache.put(ne.key, cache.pop(old.key))
+        if old.key in m.meta:
+            m.meta[ne.key] = m.meta.pop(old.key)
+        for st_set in (m.failed, m.cloud_shown):
+            if old.key in st_set:
+                st_set.discard(old.key)
+                st_set.add(ne.key)
+        if m.active_key == old.key:
+            m.active_key = ne.key
+        m.all = [ne if e is old else e for e in m.all]
+        m.set_entries(sort_entries(m.all, self._sort))
+        self.select_path(new_path)
+        self._update_counts()
+        self._schedule_visible()
+
+    def _tell_player_renamed(self, old_path: str, new_path: str) -> None:
+        """플레이어의 재생목록·지금 재생 중인 파일 경로를 새 이름으로. 플레이어가 꺼져 있으면 재생목록 파일을 직접 고친다."""
+        if ipc.send_message(ipc.instance_name(), {"renamed": [old_path, new_path]}, wait_ms=400):
+            return
+        if os.environ.get("CLASSPLAYER_TEST_SETTINGS"):
+            return                                   # 시험 중엔 사용자의 재생목록을 건드리지 않는다
+        try:
+            from classplayer.library.playlist import PlaylistStore
+            PlaylistStore().replace_path(old_path, new_path)
+        except Exception as ex:  # noqa: BLE001
+            print(f"[explorer] 재생목록 경로 고치기 실패: {ex}", file=sys.stderr)
 
     def _select_row(self, row: int) -> None:
         ix = self.model.index(row)

@@ -3,6 +3,7 @@
 
 사용법: CLASSPLAYER_EXPLORER_SELFTEST=1 CLASSPLAYER_EXPLORER_SCROLL=1 CLASSPLAYER_EXPLORER_CACHE=/tmp/새캐시 \
         uv run python tests/explorer_perf.py <영상> <탐색기 폴더> <초> <with|without>
+  미리 만들기(장면 넘김)까지 시험: SELFTEST 없이 CLASSPLAYER_EXPLORER_FORCE_ACTIVE=1 → 탐색기가 열린 채 계속 일함
   without = 탐색기 없이 같은 시간 (비교용). 탐색기 자가 점검 JSON(EXPLORER_SELFTEST ...)도 함께 출력된다.
 2026-11-30 맥 M4 Pro: 4K HEVC 60Mbps 재생 + 300개 폴더 처음 열기·빠른 스크롤·장면·Space → 버린/늦은 프레임 0.
 """
@@ -50,6 +51,8 @@ def finish():
         if win._explorer is None or win._explorer._proc is not None: break
         _t.sleep(0.05)
     if win._explorer is not None and win._explorer._proc is not None:
+        if not os.environ.get("CLASSPLAYER_EXPLORER_SELFTEST"):
+            win._explorer._proc.terminate()      # 보통 모드 탐색기(미리 만들기 시험)는 여기서 끝낸다
         try: win._explorer._proc.wait(60)
         except Exception: win._explorer._proc.kill()
     app.quit()

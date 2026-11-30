@@ -1547,6 +1547,22 @@ class MainWindow(QMainWindow):
         self.url_edit.setText(url)
         self.open_download_dialog()
 
+    def on_file_renamed(self, old: str, new: str) -> None:
+        """통영상 탐색기에서 파일 이름을 바꿈: 재생목록·최근 목록·지금 재생 중인 파일 경로를 새 이름으로."""
+        n = self.playlists.replace_path(old, new)
+        rec = self.settings.recent
+        if old in rec:
+            self.settings.q.setValue("player/recent", [new if r == old else r for r in rec])
+        if self._current and not is_url(self._current) and \
+                os.path.normcase(os.path.abspath(self._current)) == os.path.normcase(os.path.abspath(old)):
+            self._current = new                          # 재생은 그대로 이어진다 (열린 파일)
+            self.url_edit.setText(new)
+        try:
+            self.library.maybe_rescan(min_gap=0)
+        except Exception:  # noqa: BLE001
+            pass
+        print(f"[explorer] 이름 바뀜: {old} → {new} (재생목록 {n}곳)", file=sys.stderr, flush=True)
+
     def open_explorer(self) -> None:
         """통영상 탐색기를 따로 도는 창으로 연다 (재생 중인 파일의 폴더, 그 파일을 골라 둠).
 
@@ -3809,10 +3825,14 @@ def _listen_for_others(win: "MainWindow"):
                 return
             line = bufs.pop(c).split(b"\n", 1)[0]
             try:
-                paths = json.loads(line.decode("utf-8")).get("open") or []
+                msg = json.loads(line.decode("utf-8"))
             except Exception:  # noqa: BLE001
-                paths = []
-            if paths:
+                msg = {}
+            paths = msg.get("open") or []
+            renamed = msg.get("renamed")
+            if isinstance(renamed, list) and len(renamed) == 2:
+                win.on_file_renamed(str(renamed[0]), str(renamed[1]))     # 통영상 탐색기에서 이름을 바꿈
+            elif paths:
                 win.open_external(paths[0])
             else:
                 win.showNormal() if win.isMinimized() else None

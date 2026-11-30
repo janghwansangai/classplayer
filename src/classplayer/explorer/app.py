@@ -256,6 +256,8 @@ class SelfTest:
             fr = m.frames.get(self.e_video.key) or {}
             if fr and "strip_first_ms" not in self.info:
                 self.info["strip_first_ms"] = self._ms()
+            order = self.info.setdefault("strip_order", [])
+            order += [i for i in sorted(fr) if i not in order]
             if len(fr) >= 10 or (self._ms() > 15000):
                 self.info["strip_frames"] = len(fr)
                 self.info["strip_all_ms"] = self._ms()
@@ -330,10 +332,39 @@ class SelfTest:
                 g = self.gaps[self._gap_mark:]
                 self.info["popup2_gap_max_ms"] = round(max(g)) if g else 0
             if self._ms() > 3000:
-                w.ql.close_preview()
+                if os.environ.get("CLASSPLAYER_EXPLORER_TEST_RENAME") and w.ql.isVisible() and w.ql.entry is not None:
+                    self._rename_test(w.ql.entry.path)        # 미리보기가 그 파일을 재생하는 중에 바꾸기
+                else:
+                    w.ql.close_preview()
                 self._next("done_wait")
         elif self.step == "done_wait":
             self._finish(True)
+
+    def _rename_test(self, path: str) -> None:
+        """이름 바꾸기 시험 (CI 임시 폴더 전용): 재생 중인 미리보기 파일을 자막과 함께 바꾸고 다시 되돌린다."""
+        w = self.win
+        folder, name = os.path.split(path)
+        stem, ext = os.path.splitext(name)
+        sub = os.path.join(folder, stem + ".ko.srt")
+        Path(sub).write_text("1\n00:00:00,000 --> 00:00:01,000\n시험\n", encoding="utf-8")
+        t = time.perf_counter()
+        w.last_rename, w.last_warning = None, ""
+        w._rename_file(path, "이름 바꾸기 시험 영상")            # 확장자 없이 → 원래 확장자를 붙여야 함
+        r = {"ms": round((time.perf_counter() - t) * 1000), "warning": w.last_warning[:160]}
+        new = os.path.join(folder, "이름 바꾸기 시험 영상" + ext)
+        r["renamed"] = os.path.exists(new) and not os.path.exists(path)
+        r["sub_moved"] = os.path.exists(os.path.join(folder, "이름 바꾸기 시험 영상.ko.srt"))
+        r["selected"] = (w._current_entry().name if w._current_entry() else "")
+        r["thumb_kept"] = any(e.name.startswith("이름 바꾸기 시험 영상") and e.key in w.model.thumbs
+                              for e in w.model.entries)
+        if r["renamed"]:
+            w._rename_file(new, name)
+            r["renamed_back"] = os.path.exists(path) and not os.path.exists(new)
+            r["sub_back"] = os.path.exists(sub)
+        from classplayer.explorer.core import check_new_name
+        r["bad_names_blocked"] = all(bool(check_new_name(n)) for n in ("a:b.mp4", "con.mp4", " x.mp4", ""))
+        self.info["rename"] = r
+        self.rename_ok = bool(r["renamed"] and r.get("renamed_back") and r["sub_moved"] and r["bad_names_blocked"])
 
     def _finish(self, ok: bool) -> None:
         from classplayer.explorer import winshell
@@ -365,6 +396,8 @@ class SelfTest:
         pos = (self.info.get("popup") or {}).get("time-pos") or 0
         ok = ok and self.info.get("items", 0) > 0 and (self.e_video is None or (
             self.info.get("strip_frames", 0) >= 1 and pos > 1))
+        if os.environ.get("CLASSPLAYER_EXPLORER_TEST_RENAME") and "rename" in self.info:
+            ok = ok and getattr(self, "rename_ok", False)
         self.info["ok"] = ok
         print("EXPLORER_SELFTEST " + json.dumps(self.info, ensure_ascii=True, default=str), flush=True)
         self.win.quit_app()

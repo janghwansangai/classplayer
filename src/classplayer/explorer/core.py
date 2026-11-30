@@ -11,6 +11,10 @@ from dataclasses import dataclass, field
 from classplayer.bootstrap import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 
 STRIP_FRAMES = 10          # 마우스 올림 미리보기 장면 수
+# 만드는 순서: 처음·가운데·끝 → 그 사이 (2026-11-30 사용자 신고 "3~4컷만 첫 부분이 반복": 소니 4K 는 장면 하나에
+# 약 0.25초라 10장에 1.1~1.5초 — 앞에서부터 만들면 마우스를 잠깐 올렸을 때 앞부분 몇 장만 돌았다)
+STRIP_ORDER = (0, 5, 9, 2, 7, 4, 1, 8, 3, 6)
+SUB_EXTS = (".srt", ".smi", ".ass", ".ssa", ".vtt", ".sub")
 THUMB_PX = 320             # 썸네일·장면 그림 크기 (긴 변). 작은 그림이라 빨리 풀고 빨리 그린다
 SKIP_DIRS = {"$recycle.bin", "system volume information", "node_modules", "__pycache__", "$windows.~ws", "$windows.~bt",
              "config.msi", "recovery"}
@@ -268,4 +272,65 @@ def parse_args(argv: list[str]) -> dict:
     if out["folder"] and os.path.isfile(out["folder"]):          # 파일을 넘기면 그 폴더 + 그 파일 고르기
         out["select"] = out["select"] or out["folder"]
         out["folder"] = os.path.dirname(out["folder"])
+    return out
+
+
+# ---------------------------------------------------------------------- 이름 바꾸기
+_BAD_CHARS = set('\\/:*?"<>|')     # 윈도우에서 못 쓰는 글자 (맥에서도 막는다: 드라이브로 윈도우와 주고받으므로)
+_WIN_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def check_new_name(name: str) -> str:
+    """새 파일 이름이 맥·윈도우 모두에서 쓸 수 있는지. 괜찮으면 "", 아니면 이유."""
+    if not name or not name.strip():
+        return "이름이 비어 있습니다"
+    if name in (".", ".."):
+        return "쓸 수 없는 이름입니다"
+    bad = sorted({c for c in name if c in _BAD_CHARS or ord(c) < 32})
+    if bad:
+        shown = " ".join(c if ord(c) >= 32 else "줄바꿈" for c in bad)
+        return f"이름에 쓸 수 없는 글자가 있습니다: {shown}"
+    if name != name.rstrip(" .") or name.startswith(" "):
+        return "이름 앞뒤에 띄어쓰기나 점을 둘 수 없습니다"
+    if os.path.splitext(name)[0].upper() in _WIN_RESERVED:
+        return "윈도우에서 쓸 수 없는 이름입니다"
+    if len(name.encode("utf-8")) > 240:
+        return "이름이 너무 깁니다"
+    return ""
+
+
+def resolve_new_name(old_name: str, typed: str) -> tuple[str, bool]:
+    """입력한 이름 → (실제 새 이름, 확장자를 바꾸는지).
+
+    확장자를 지우거나 '1. 화산.수업' 처럼 영상 확장자가 아닌 끝말이면 원래 확장자를 붙인다
+    (윈도우 탐색기에서 확장자를 숨긴 채 쓰는 선생님이 많다). 다른 영상 확장자를 쓰면 바꾸려는 것으로 본다.
+    """
+    typed = typed.strip()
+    old_ext = os.path.splitext(old_name)[1]
+    new_ext = os.path.splitext(typed)[1]
+    if new_ext.lower() == old_ext.lower():
+        return typed, False
+    if new_ext and classify(typed):
+        return typed, True
+    return typed + old_ext, False
+
+
+def sidecar_renames(folder: str, old_name: str, new_name: str) -> list[tuple[str, str]]:
+    """함께 바꿀 자막 파일 [(옛 경로, 새 경로)]: '영상이름.srt', '영상이름.ko.srt' 처럼 영상 이름으로 시작하는 자막.
+    (플레이어는 영상 이름이 들어간 자막을 저절로 불러오므로, 영상만 바꾸면 자막이 안 나온다)"""
+    old_stem = os.path.splitext(old_name)[0]
+    new_stem = os.path.splitext(new_name)[0]
+    if old_stem == new_stem:
+        return []
+    out = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    for n in names:
+        if not n.lower().endswith(SUB_EXTS) or not n.startswith(old_stem + "."):
+            continue
+        new_n = new_stem + n[len(old_stem):]
+        if new_n not in names:
+            out.append((os.path.join(folder, n), os.path.join(folder, new_n)))
     return out

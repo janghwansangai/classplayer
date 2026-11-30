@@ -5,7 +5,8 @@ from collections import OrderedDict
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter, QPixmap
-from PySide6.QtWidgets import QAbstractItemView, QListView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
+from PySide6.QtWidgets import (QAbstractItemView, QLineEdit, QListView, QStyle, QStyledItemDelegate,
+                               QStyleOptionViewItem)
 
 from classplayer.explorer.core import STRIP_FRAMES, Entry, fmt_duration, fmt_size, quality_label
 from classplayer.ui import icons
@@ -86,6 +87,13 @@ class FolderModel(QAbstractListModel):
         self.active_idx = -1                        # 지금 보이는 장면 번호 (-1 = 썸네일)
 
     # Qt 모델
+    def flags(self, index: QModelIndex):
+        f = super().flags(index)
+        e = self.entry(index.row()) if index.isValid() else None
+        if e is not None and not e.is_dir:
+            f |= Qt.ItemFlag.ItemIsEditable            # 파일 이름 바꾸기 (F2 · 오른쪽 클릭)
+        return f
+
     def rowCount(self, parent=QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self.entries)
 
@@ -174,6 +182,11 @@ def two_lines(fm: QFontMetrics, text: str, width: int) -> list[str]:
     return [first, fm.elidedText(rest, Qt.TextElideMode.ElideMiddle, width)]
 
 
+RENAME_QSS = (f"QLineEdit#renameEdit {{ background: #101114; color: {TEXT}; border: 1px solid {AMBER}; "
+              "border-radius: 5px; padding: 0 4px; min-height: 24px; max-height: 26px; font-size: 12px; "
+              f"selection-background-color: {AMBER}; selection-color: #1b1206; }}")
+
+
 class TileDelegate(QStyledItemDelegate):
     """칸 하나: 썸네일(또는 장면 넘김) · 길이 · 이름 두 줄. 미리 줄여 둔 그림을 써서 스크롤이 가볍다."""
 
@@ -202,6 +215,41 @@ class TileDelegate(QStyledItemDelegate):
     def cell(self) -> QSize:
         w, h = self.img_size()
         return QSize(w + 2 * PAD + GAP, PAD + h + 6 + 2 * self.fm.height() + PAD + GAP)
+
+    # ------------------------------------------------------------------ 이름 바꾸기 (칸 안의 입력칸)
+    rename_requested = Signal(str, str)      # 파일 경로, 입력한 새 이름 (창이 확인·바꾸기를 맡음)
+
+    def _name_rect(self, cell: QRect) -> QRect:
+        r = cell.adjusted(GAP // 2, GAP // 2, -(GAP - GAP // 2), -(GAP - GAP // 2))
+        iw, ih = self.img_size()
+        return QRect(r.x() + PAD - 2, r.y() + PAD + ih + 3, iw + 4, 26)
+
+    def createEditor(self, parent, option, index):  # noqa: N802
+        e: Entry | None = index.data(ENTRY_ROLE)
+        if e is None or e.is_dir:
+            return None
+        ed = QLineEdit(parent)
+        ed.setObjectName("renameEdit")
+        ed.setStyleSheet(RENAME_QSS)
+        ed.setProperty("path", e.path)
+        ed.setToolTip("Enter: 바꾸기 · Esc: 그만두기 (확장자를 지우면 원래 확장자를 붙입니다)")
+        return ed
+
+    def setEditorData(self, editor, index) -> None:  # noqa: N802
+        e: Entry | None = index.data(ENTRY_ROLE)
+        if e is None:
+            return
+        editor.setText(e.name)
+        stem = len(e.name) - len(e.name.rsplit(".", 1)[1]) - 1 if "." in e.name.strip(".") else len(e.name)
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, lambda: editor.setSelection(0, stem))   # 확장자 앞까지만 골라 둠 (윈도우 탐색기처럼)
+
+    def updateEditorGeometry(self, editor, option, index) -> None:  # noqa: N802
+        editor.setGeometry(self._name_rect(option.rect))
+
+    def setModelData(self, editor, model, index) -> None:  # noqa: N802
+        # 실제 바꾸기·오류 안내는 창이 입력칸이 닫힌 뒤에 한다 (여기서 대화상자를 띄우면 입력칸 닫힘과 얽힌다)
+        self.rename_requested.emit(str(editor.property("path") or ""), editor.text())
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
         return self.cell()
@@ -289,6 +337,9 @@ class TileDelegate(QStyledItemDelegate):
                 p.drawText(br, Qt.AlignmentFlag.AlignCenter, dur)
             if e.key == m.active_key:
                 self._draw_progress(p, box, e.key)
+        if option.state & QStyle.StateFlag.State_Editing:
+            p.restore()
+            return                                 # 이름 바꾸는 중: 입력칸이 이름 자리를 덮는다
         # 이름 두 줄
         tw = r.width() - 2 * PAD
         key = (e.name, tw)
@@ -415,12 +466,20 @@ class GridView(QListView):
     def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
         self._touch_input()
         k = e.key()
+        if self.state() == QAbstractItemView.State.EditingState:
+            # 이름 입력칸의 Enter·Esc 가 여기까지 올라온다 → '플레이어에서 재생' 등으로 쓰지 않는다
+            if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Escape, Qt.Key.Key_Space):
+                e.accept()
+                return
         mods = e.modifiers()
         if k == Qt.Key.Key_Space and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
             self.key_action.emit("space")
             return
         if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.key_action.emit("enter")
+            return
+        if k == Qt.Key.Key_F2:
+            self.key_action.emit("rename")
             return
         if k == Qt.Key.Key_Backspace:
             self.key_action.emit("back")

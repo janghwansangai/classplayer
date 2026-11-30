@@ -21,8 +21,8 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QImage
 
 from classplayer.explorer import winshell
-from classplayer.explorer.core import (STRIP_FRAMES, THUMB_PX, Entry, frame_cmd, parse_probe, probe_cmd, strip_times,
-                                       thumb_time)
+from classplayer.explorer.core import (STRIP_FRAMES, STRIP_ORDER, THUMB_PX, Entry, frame_cmd, parse_probe, probe_cmd,
+                                       strip_times, thumb_time)
 
 IS_WIN = sys.platform.startswith("win")
 _WIN_FLAGS = 0x00004000 | 0x08000000      # BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW
@@ -69,9 +69,18 @@ class ThumbEngine(QObject):
         self._pv_probing = False
         self._pv_todo: list[int] = []
         self._pv_running = 0
-        self._procs: dict[int, tuple[int, subprocess.Popen]] = {}
+        # 돌고 있는 ffmpeg/ffprobe: id → (미리보기 토큰 또는 None, 파일 경로, 프로세스)
+        self._procs: dict[int, tuple[int | None, str, subprocess.Popen]] = {}
+        # 미리 만들기(보이는 칸의 장면 넘김을 한가할 때 하나씩): 창이 활성일 때만 창이 채운다
+        self._pf_q: list[Entry] = []
+        self._pf_cur: set[str] = set()              # 지금 미리 만드는 영상들
+        self._pf_running = 0
+        # 미리 만들기 동시 개수: 탐색기 창이 앞에 있을 때만 하므로 코어 4개↑ 에선 둘 (나머지 하나는 마우스 올림용)
+        self._pf_max = max(1, self.n_workers - 1)
+        self._strip_done: set[str] = set()          # 장면 10장이 디스크에 다 있는 영상 (이번 실행)
         self.stats = {"cache": 0, "shell": 0, "shell_fail": 0, "ffmpeg": 0, "fail": 0, "cloud": 0,
-                      "frames": 0, "frames_cached": 0, "frames_exact": 0, "probe": 0, "gen_ms": []}
+                      "frames": 0, "frames_cached": 0, "frames_exact": 0, "probe": 0, "prefetched": 0,
+                      "gen_ms": []}
         self._threads = [threading.Thread(target=self._loader, name="cp-thumb-load", daemon=True)]
         self._threads += [threading.Thread(target=self._worker, name=f"cp-thumb-{i}", daemon=True)
                           for i in range(self.n_workers)]
@@ -105,8 +114,9 @@ class ThumbEngine(QObject):
             self._pv = e if (e is not None and not e.cloud and e.kind == "video") else None
             self._pv_dur = duration if duration and duration > 0 else None
             self._pv_probing = False
-            self._pv_todo = [i for i in range(STRIP_FRAMES) if i not in have] if self._pv else []
-            old = [p for t, p in self._procs.values() if t != tok]
+            # 앞에서부터가 아니라 영상 전체에 고루 (처음·가운데·끝 → 그 사이): 일부만 만들어져도 어떤 영상인지 보인다
+            self._pv_todo = [i for i in STRIP_ORDER if i not in have] if self._pv else []
+            old = [p for t, _path, p in self._procs.values() if t is not None and t != tok]
             self._cv.notify_all()
         for p in old:                       # 지나간 영상의 장면 만들기는 바로 멈춘다 (CPU 를 새 영상에)
             try:
@@ -117,13 +127,66 @@ class ThumbEngine(QObject):
     def shutdown(self) -> None:
         with self._cv:
             self._stop = True
-            procs = [p for _t, p in self._procs.values()]
+            procs = [p for _t, _path, p in self._procs.values()]
             self._cv.notify_all()
         for p in procs:
             try:
                 p.kill()
             except OSError:
                 pass
+
+    def set_prefetch(self, entries: list[Entry]) -> None:
+        """보이는 칸의 장면 넘김을 미리 만들 목록 (화면 순서). 빈 목록이면 멈춤 — 지금 만들던 영상은 그 장면까지만."""
+        with self._cv:
+            self._pf_q = [e for e in entries if e.kind == "video" and not e.cloud and e.key not in self._strip_done
+                          and e.key not in self._pf_cur]
+            keep = {e.key for e in entries}
+            self._pf_cur &= keep                       # 목록에서 빠진 영상은 다음 장면부터 멈춤
+            self._cv.notify_all()
+
+    def strip_ready(self, key: str) -> bool:
+        return key in self._strip_done
+
+    def release_path(self, path: str) -> None:
+        """이 파일을 읽는 일을 모두 멈춘다 (이름 바꾸기 전에 — 윈도우는 열린 파일 이름을 못 바꿈)."""
+        n = os.path.normcase(path)
+        with self._cv:
+            self._load_q = [e for e in self._load_q if os.path.normcase(e.path) != n]
+            self._gen_q = [e for e in self._gen_q if os.path.normcase(e.path) != n]
+            self._info_q = [e for e in self._info_q if os.path.normcase(e.path) != n]
+            self._pf_q = [e for e in self._pf_q if os.path.normcase(e.path) != n]
+            if self._pv is not None and os.path.normcase(self._pv.path) == n:
+                self._pv, self._pv_todo = None, []
+                self._pv_tok += 1
+            procs = [p for _t, pp, p in self._procs.values() if os.path.normcase(pp) == n]
+        for p in procs:
+            try:
+                p.kill()
+            except OSError:
+                pass
+        for p in procs:
+            try:
+                p.wait(2)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def move_cache(self, old_key: str, new_key: str) -> None:
+        """이름을 바꾼 파일의 썸네일·장면을 새 이름으로 옮긴다 (다시 만들지 않게)."""
+        if not old_key or not new_key or old_key == new_key:
+            return
+        for src, dst in ((self.thumb_path(old_key), self.thumb_path(new_key)),
+                         (self.meta_path(old_key), self.meta_path(new_key)),
+                         (self.frame_path(old_key, 0).parent, self.frame_path(new_key, 0).parent)):
+            try:
+                if src.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    if dst.exists() and dst.is_dir():
+                        shutil.rmtree(dst, ignore_errors=True)
+                    os.replace(src, dst)
+            except OSError:
+                pass
+        if old_key in self._strip_done:
+            self._strip_done.add(new_key)
 
     def busy(self) -> bool:
         with self._cv:
@@ -211,6 +274,13 @@ class ThumbEngine(QObject):
             e = self._info_q.pop(0)
             self._info_running += 1
             return ("info", e)
+        # 미리 만들기: 다른 일이 하나도 없을 때만, 한 영상씩 차례로 (작업 하나 = 영상 하나의 장면 10장)
+        if (self._pf_q and self._pf_running < self._pf_max and not self._gen_q and not self._load_q and not self._pv_todo
+                and self._pv_running == 0 and self._thumb_running == 0):
+            e = self._pf_q.pop(0)
+            self._pf_running += 1
+            self._pf_cur.add(e.key)
+            return ("strip", e)
         return None
 
     def _worker(self) -> None:
@@ -234,6 +304,8 @@ class ThumbEngine(QObject):
                     self._do_preview_probe(job[1], job[2])
                 elif kind == "info":
                     self._do_info(job[1])
+                elif kind == "strip":
+                    self._do_strip(job[1])
             except Exception as ex:  # noqa: BLE001
                 print(f"[explorer] 작업 오류 {kind} {job[1].name}: {ex}", file=sys.stderr)
             finally:
@@ -245,10 +317,14 @@ class ThumbEngine(QObject):
                         self._pv_running -= 1
                     elif kind == "info":
                         self._info_running -= 1
+                    elif kind == "strip":
+                        self._pf_running -= 1
+                        self._pf_cur.discard(job[1].key)
                     self._cv.notify_all()
 
-    def _run(self, cmd: list[str], timeout: float, tok: int | None = None) -> tuple[int, bytes]:
-        """외부 프로그램을 낮은 우선순위로 (재생 중인 플레이어가 먼저). tok 이 있으면 미리보기가 바뀔 때 끈다."""
+    def _run(self, cmd: list[str], timeout: float, tok: int | None = None, path: str = "") -> tuple[int, bytes]:
+        """외부 프로그램을 낮은 우선순위로 (재생 중인 플레이어가 먼저). tok 이 있으면 미리보기가 바뀔 때 끈다.
+        path: 이 프로그램이 읽는 파일 (이름을 바꿀 때 그 파일을 읽는 프로그램을 끄려고)."""
         try:
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                  creationflags=_WIN_FLAGS if IS_WIN else 0)
@@ -259,26 +335,24 @@ class ThumbEngine(QObject):
                 os.setpriority(os.PRIO_PROCESS, p.pid, 10)
             except (OSError, AttributeError):
                 pass
-        if tok is not None:
-            with self._cv:
-                if tok != self._pv_tok:           # 그사이 대상이 바뀜
-                    p.kill()
-                self._procs[id(p)] = (tok, p)
+        with self._cv:
+            if tok is not None and tok != self._pv_tok:     # 그사이 대상이 바뀜
+                p.kill()
+            self._procs[id(p)] = (tok, path, p)
         try:
             out, _ = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             p.kill()
             out, _ = p.communicate()
         finally:
-            if tok is not None:
-                with self._cv:
-                    self._procs.pop(id(p), None)
+            with self._cv:
+                self._procs.pop(id(p), None)
         return p.returncode, out or b""
 
     def _probe(self, e: Entry) -> dict:
         if not self.ffprobe:
             return {}
-        rc, out = self._run(probe_cmd(self.ffprobe, e.path), timeout=15)
+        rc, out = self._run(probe_cmd(self.ffprobe, e.path), timeout=15, path=e.path)
         self.stats["probe"] += 1
         return parse_probe(out.decode("utf-8", "replace")) if rc == 0 else {}
 
@@ -288,7 +362,8 @@ class ThumbEngine(QObject):
             return False
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_name(out.stem + f".{threading.get_ident()}.tmp.jpg")
-        rc, _ = self._run(frame_cmd(self.ffmpeg, path, t, str(tmp), THUMB_PX, fast), timeout=timeout, tok=tok)
+        rc, _ = self._run(frame_cmd(self.ffmpeg, path, t, str(tmp), THUMB_PX, fast), timeout=timeout, tok=tok,
+                          path=path)
         try:
             if rc == 0 and tmp.exists() and tmp.stat().st_size > 0:
                 os.replace(tmp, out)
@@ -411,6 +486,23 @@ class ThumbEngine(QObject):
                 self._pv_todo = []              # 길이를 모르는 영상: 장면 넘김 없이 썸네일만
             self._cv.notify_all()
 
+    def _make_frame(self, e: Entry, idx: int, dur: float, tok: int | None) -> bool:
+        """장면 한 장을 디스크에 만든다 (이미 있으면 그대로). 만들어졌으면 True."""
+        out = self.frame_path(e.key, idx)
+        if out.exists():
+            return True
+        t = strip_times(dur)[idx]
+        ok = self._grab(e.path, t, out, tok=tok, timeout=15)
+        if ok and self._same_as_other(e.key, idx, out):
+            # 키프레임 간격이 긴 영상: 다른 장면과 같은 키프레임이 나옴 → 이 장면만 정확한 위치로 다시
+            ok = self._grab(e.path, t, out, fast=False, tok=tok, timeout=15) or out.exists()
+            self.stats["frames_exact"] += 1
+        elif not ok:
+            ok = self._grab(e.path, t, out, fast=False, tok=tok, timeout=15)
+        if ok:
+            self.stats["frames"] += 1
+        return ok
+
     def _do_frame(self, e: Entry, tok: int, idx: int, dur: float) -> None:
         out = self.frame_path(e.key, idx)
         if out.exists():
@@ -419,21 +511,38 @@ class ThumbEngine(QObject):
             with self._cv:
                 if tok != self._pv_tok:
                     return
-            t = strip_times(dur)[idx]
-            ok = self._grab(e.path, t, out, tok=tok, timeout=15)
-            if ok and self._same_as_other(e.key, idx, out):
-                # 키프레임 간격이 긴 영상: 앞 장면과 같은 키프레임이 나옴 → 이 장면만 정확한 위치로 다시
-                ok = self._grab(e.path, t, out, fast=False, tok=tok, timeout=15) or out.exists()
-                self.stats["frames_exact"] += 1
-            elif not ok:
-                ok = self._grab(e.path, t, out, fast=False, tok=tok, timeout=15)
-            if not ok:
+            if not self._make_frame(e, idx, dur, tok):
                 if tok == self._pv_tok:
                     self.frame_ready.emit(e.key, idx, QImage())
                 return
-            self.stats["frames"] += 1
         img = QImage(str(out))
         self.frame_ready.emit(e.key, idx, img)
+
+    def _do_strip(self, e: Entry) -> None:
+        """미리 만들기: 한 영상의 장면 10장을 고루 퍼진 순서로 (마우스를 올리면 바로 넘어가게). 화면에 보내지는 않는다."""
+        meta = self.read_meta(e.key)
+        if "dur" not in meta:
+            meta.update(self._probe(e))
+            if "dur" in meta:
+                self.write_meta(e.key, meta)
+                self.meta_ready.emit(e.key, meta)
+        dur = float(meta.get("dur") or 0)
+        if dur <= 0:
+            self._strip_done.add(e.key)
+            return
+        for idx in STRIP_ORDER:
+            with self._cv:
+                if self._stop or e.key not in self._pf_cur:
+                    return                              # 목록에서 빠짐(스크롤·창 비활성) → 여기까지
+                if self._pv is not None and self._pv.key == e.key:
+                    return                              # 마우스를 올려 미리보기가 맡음
+                busy = bool(self._gen_q or self._load_q or self._pv_todo)
+            if busy:
+                return                                  # 더 급한 일이 생김 → 양보 (다음에 다시 이어서)
+            self._make_frame(e, idx, dur, None)
+        if all(self.frame_path(e.key, i).exists() for i in range(STRIP_FRAMES)):
+            self._strip_done.add(e.key)
+            self.stats["prefetched"] += 1
 
     def _same_as_other(self, key: str, idx: int, out: Path) -> bool:
         """방금 만든 장면이 같은 영상의 다른 장면과 바이트까지 같은지 (같은 키프레임 → 같은 JPG)."""
