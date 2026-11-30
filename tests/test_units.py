@@ -426,3 +426,114 @@ def test_display_sync_slow_screen_guard():
     assert playback_too_slow(0.3, 1.6)            # 윈도우 CI 실측: 6초에 1.1초 재생
     assert not playback_too_slow(1.55, 1.6)       # 정상
     assert not playback_too_slow(0.2, 1.0)        # 1.5초 전엔 판단하지 않음
+
+
+# ---------------------------------------------------------------------- 통영상 탐색기
+def test_explorer_natural_sort_and_order():
+    """'2강' 이 '10강' 앞, 폴더가 먼저. 최근 수정순·큰 파일순."""
+    from classplayer.explorer.core import Entry, sort_entries
+    es = [Entry("10강.mp4", "/a/10강.mp4", False, 30, 3.0, "video"),
+          Entry("2강.mp4", "/a/2강.mp4", False, 10, 1.0, "video"),
+          Entry("자료", "/a/자료", True, kind="dir"),
+          Entry("1강 도입.mp4", "/a/1강 도입.mp4", False, 20, 2.0, "video")]
+    assert [e.name for e in sort_entries(es, "name")] == ["자료", "1강 도입.mp4", "2강.mp4", "10강.mp4"]
+    assert [e.name for e in sort_entries(es, "date")][1:] == ["10강.mp4", "1강 도입.mp4", "2강.mp4"]
+    assert [e.name for e in sort_entries(es, "size")][1:] == ["10강.mp4", "1강 도입.mp4", "2강.mp4"]
+
+
+def test_explorer_cache_key_changes_with_file():
+    from classplayer.explorer.core import Entry, cache_key
+    a = cache_key("/v/수업.mp4", 100, 1.0)
+    assert a == cache_key("/v/수업.mp4", 100, 1.0)
+    assert a != cache_key("/v/수업.mp4", 101, 1.0) and a != cache_key("/v/수업.mp4", 100, 2.0)
+    assert Entry("수업.mp4", "/v/수업.mp4", False, 100, 1.0, "video").key == a
+    assert Entry("폴더", "/v/폴더", True).key == ""
+
+
+def test_explorer_list_folder(tmp_path):
+    """영상·소리·하위 폴더만, 숨김·시스템 폴더·다른 파일은 뺀다."""
+    from classplayer.explorer.core import list_folder
+    (tmp_path / "수업 1.mp4").write_bytes(b"x")
+    (tmp_path / "노래.mp3").write_bytes(b"x")
+    (tmp_path / "메모.txt").write_text("x")
+    (tmp_path / ".숨김.mp4").write_bytes(b"x")
+    (tmp_path / "하위").mkdir()
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / ".git").mkdir()
+    entries, err = list_folder(str(tmp_path))
+    assert err == ""
+    got = sorted((e.name, e.kind) for e in entries)
+    assert got == [("노래.mp3", "audio"), ("수업 1.mp4", "video"), ("하위", "dir")]
+    assert all(not e.cloud for e in entries)
+    _, err = list_folder(str(tmp_path / "없는 폴더"))
+    assert "없습니다" in err
+
+
+def test_explorer_cloud_detection_any_size():
+    """탐색기는 작은 파일이라도 '아직 안 받은' 드라이브 파일이면 썸네일을 만들지 않는다 (전부 내려받게 되므로)."""
+    from types import SimpleNamespace
+    from classplayer.explorer.core import is_cloud_stat
+    small_mac = SimpleNamespace(st_flags=0x40000000, st_size=3_000_000, st_blocks=0)
+    assert is_cloud_stat("/x.mp4", small_mac, "darwin")
+    local_mac = SimpleNamespace(st_flags=0, st_size=50_000_000, st_blocks=50_000_000 // 512)
+    assert not is_cloud_stat("/x.mp4", local_mac, "darwin")
+    win_offline = SimpleNamespace(st_file_attributes=0x400000, st_size=1000)
+    assert is_cloud_stat("C:\\x.mp4", win_offline, "win32")
+    win_drive = SimpleNamespace(st_file_attributes=0, st_size=1000)
+    assert is_cloud_stat("G:\\내 드라이브\\수업\\x.mp4", win_drive, "win32")
+    assert not is_cloud_stat("D:\\수업\\x.mp4", win_drive, "win32")
+
+
+def test_explorer_frame_times_and_command():
+    """장면 시각은 영상 안쪽, 명령은 키프레임 한 장만 빠르게 + 키프레임 간격이 긴 영상도 쓰게(passthrough)."""
+    from classplayer.explorer.core import STRIP_FRAMES, frame_cmd, strip_times, thumb_time
+    ts = strip_times(100.0)
+    assert len(ts) == STRIP_FRAMES and 0 < ts[0] < ts[-1] < 100
+    assert strip_times(0) == [0.0]
+    assert thumb_time(2.0) == 0.0 and thumb_time(600.0) == 60.0
+    cmd = frame_cmd("ffmpeg", "/v/a.mp4", 12.5, "/c/o.jpg")
+    i_ss, i_in = cmd.index("-ss"), cmd.index("-i")
+    assert i_ss < i_in and cmd[i_ss + 1] == "12.500"            # 입력 앞 -ss = 빠른 찾기
+    assert "nokey" in cmd and "-noaccurate_seek" in cmd and "passthrough" in cmd
+    assert cmd.count("-threads") == 2 and "unofficial" in cmd   # 디코더·인코더 모두 한 스레드
+    slow = frame_cmd("ffmpeg", "/v/a.mp4", 12.5, "/c/o.jpg", fast=False)
+    assert "nokey" not in slow and "-noaccurate_seek" not in slow
+
+
+def test_explorer_probe_parse_and_labels():
+    import json
+    from classplayer.explorer.core import fmt_duration, parse_probe, quality_label
+    j = {"format": {"duration": "3725.4"},
+         "streams": [{"codec_type": "video", "codec_name": "hevc", "width": 3840, "height": 2160,
+                      "side_data_list": [{"rotation": -90}]}, {"codec_type": "audio", "codec_name": "aac"}]}
+    m = parse_probe(json.dumps(j))
+    assert m["dur"] == 3725.4 and (m["w"], m["h"]) == (2160, 3840) and m["codec"] == "hevc" and m["audio"]
+    assert parse_probe("not json") == {}
+    assert fmt_duration(3725.4) == "1:02:05" and fmt_duration(65) == "1:05" and fmt_duration(0) == ""
+    assert quality_label(3840, 2160) == "4K" and quality_label(1080, 1920) == "1080p" and quality_label(0, 0) == ""
+
+
+def test_explorer_args(tmp_path):
+    from classplayer.explorer.core import parse_args
+    a = parse_args(["--explorer", "/v/폴더", "--select", "/v/폴더/a.mp4", "--parent", "123"])
+    assert a == {"folder": "/v/폴더", "select": "/v/폴더/a.mp4", "parent": 123}
+    f = tmp_path / "수업.mp4"
+    f.write_bytes(b"x")
+    b = parse_args(["--explorer", str(f)])                  # 파일을 넘기면 그 폴더 + 그 파일
+    assert b["folder"] == str(tmp_path) and b["select"] == str(f)
+    assert parse_args(["--explorer"])["folder"] == ""
+    assert parse_args(["--explorer", "/x", "--parent", "abc"])["parent"] == 0
+
+
+def test_explorer_ipc_names_and_command(monkeypatch):
+    """탐색기 통로는 플레이어와 다르고, 시험 중엔 사용자의 탐색기와 섞이지 않는다. 띄우는 명령은 묶음/개발 실행 모두."""
+    import sys as _sys
+    from classplayer import ipc
+    monkeypatch.delenv("CLASSPLAYER_TEST_SETTINGS", raising=False)
+    real = ipc.explorer_name()
+    monkeypatch.setenv("CLASSPLAYER_TEST_SETTINGS", "1")
+    assert ipc.explorer_name() != real and ipc.explorer_name() != ipc.instance_name()
+    monkeypatch.setattr(_sys, "frozen", True, raising=False)
+    assert ipc.self_command("--explorer", "D:\\수업") == [_sys.executable, "--explorer", "D:\\수업"]
+    monkeypatch.setattr(_sys, "frozen", False, raising=False)
+    assert ipc.self_command("a.mp4")[1:] == ["-m", "classplayer", "a.mp4"]

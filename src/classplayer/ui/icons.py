@@ -54,6 +54,19 @@ _PATHS: dict[str, str] = {
     "list": '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2" fill="C"/>'
             '<circle cx="4.5" cy="12" r="1.2" fill="C"/><circle cx="4.5" cy="18" r="1.2" fill="C"/>',
     "scissors": '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.1 7.9L20 20M8.1 16.1L20 4"/>',
+    # 통영상 탐색기: 폴더 + 썸네일 칸, 화살표, 드라이브(구름), 영상(필름)
+    "explorer": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'
+                '<rect x="7" y="11" width="4" height="3.2" rx=".6" fill="C" stroke="none"/>'
+                '<rect x="13" y="11" width="4" height="3.2" rx=".6" fill="C" stroke="none"/>'
+                '<rect x="7" y="15.4" width="4" height="2.2" rx=".6" fill="C" stroke="none"/>'
+                '<rect x="13" y="15.4" width="4" height="2.2" rx=".6" fill="C" stroke="none"/>',
+    "left": '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+    "right": '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    "up": '<path d="M12 19V5M6 11l6-6 6 6"/>',
+    "cloud": '<path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4.25 4.25 0 0 1-.5 8.5z"/>',
+    "film": '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/>',
+    "drive": '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5 13l2.5-7h9L19 13"/><path d="M16.5 16.5h.01"/>',
+    "home": '<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>',
 }
 
 

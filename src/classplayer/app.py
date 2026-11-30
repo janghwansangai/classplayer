@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QButtonGroup, QFrame, QApplicat
                                QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QTextEdit, QToolBar, QToolButton,
                                QVBoxLayout, QWidget)
 
-from classplayer import __version__, bootstrap
+from classplayer import __version__, bootstrap, ipc
+from classplayer.gc_guard import MainThreadGC
 from classplayer.bootstrap import APP_NAME, AUDIO_EXTENSIONS, MEDIA_EXTENSIONS
 from classplayer.record import LocalRecordJob, LocalRecordRequest, make_url_record_job
 from classplayer.ui import icons
@@ -60,36 +61,11 @@ S      자막 전환            A     오디오 트랙 전환
 [ / ]  재생 속도            , / . 한 프레임 이동
 ⌘L     링크 입력창          ⌘F    라이브러리 검색
 ⌘O     파일 열기            ⌘D    다운로드
+⌘E     통영상 탐색기 (폴더를 썸네일로, Space 크게 보기)
 ⌘R     녹화·녹음            I / O 녹화 구간 시작 / 끝을 지금 위치로
 ⌘B     소리만 재생            N / P 재생목록 다음 / 이전 영상
 ⌘T     반복 바꾸기 (안 함 → 한 곡 반복 → 목록 반복)
 """
-
-
-class MainThreadGC(QObject):
-    """파이썬 순환 GC(쓰레기 수거)를 메인 스레드에서만 돌린다.
-
-    자동 GC 는 아무 스레드에서나 시작된다. 2026-11-16 맥 크래시: 미리 받기 작업 스레드에서 GC 가 돌던 중,
-    메인 스레드가 GIL 을 잠시 놓고 Qt 대화상자를 파괴하고 있어 반쯤 지워진 PySide 객체를 훑다 SIGSEGV.
-    그래서 자동 GC 를 끄고 0.5초마다 메인 스레드에서 같은 기준(세대별 문턱)으로 직접 돌린다.
-    """
-
-    def __init__(self, parent: QObject) -> None:
-        import gc
-        super().__init__(parent)
-        self._gc = gc
-        self._threshold = gc.get_threshold()
-        gc.disable()
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._check)
-        self._timer.start(500)
-
-    def _check(self) -> None:
-        gc = self._gc
-        c0, c1, c2 = gc.get_count()
-        t0, t1, t2 = self._threshold
-        if c0 > t0:
-            gc.collect(2 if c2 > t2 else 1 if c1 > t1 else 0)
 
 
 # ====================================================================== 다운로드 UI
@@ -1037,6 +1013,11 @@ class MainWindow(QMainWindow):
         btn_open = topbtn("파일", "folder")
         btn_open.setToolTip("컴퓨터에 있는 영상·음악 파일 열기 (⌘O)")
         btn_open.clicked.connect(self.open_file_dialog)
+        btn_explorer = topbtn("폴더", "explorer")
+        btn_explorer.setToolTip("통영상 탐색기: 지금 영상이 있는 폴더를 썸네일로 보기 · 마우스를 올리면 장면 미리보기 · "
+                                "Space 크게 보기 (⌘E)")
+        btn_explorer.clicked.connect(self.open_explorer)
+        self._explorer: ipc.ExplorerLauncher | None = None
         urlrow = QHBoxLayout()
         urlrow.setContentsMargins(12, 6, 12, 6)   # 영상 자리를 넓히려고 위아래를 얇게
         urlrow.setSpacing(10)
@@ -1047,6 +1028,7 @@ class MainWindow(QMainWindow):
         urlrow.addWidget(btn_paste)
         urlrow.addWidget(btn_dl)
         urlrow.addWidget(btn_open)
+        urlrow.addWidget(btn_explorer)
         self.url_bar = QWidget()
         self.url_bar.setObjectName("urlbar")
         self.url_bar.setLayout(urlrow)
@@ -1345,6 +1327,7 @@ class MainWindow(QMainWindow):
 
         m_file = mb.addMenu("파일")
         act(m_file, "파일 열기…", self.open_file_dialog, "Ctrl+O")
+        act(m_file, "통영상 탐색기 (폴더를 썸네일로)…", self.open_explorer, "Ctrl+E")
         act(m_file, "링크 입력창으로", lambda: (self.url_edit.setFocus(), self.url_edit.selectAll()), "Ctrl+L")
         act(m_file, "유튜브 다운로드…", self.open_download_dialog, "Ctrl+D")
         act(m_file, "복사한 링크 붙여넣고 재생", self.play_from_clipboard, "Ctrl+V")
@@ -1563,6 +1546,19 @@ class MainWindow(QMainWindow):
     def _download_search_result(self, url: str) -> None:
         self.url_edit.setText(url)
         self.open_download_dialog()
+
+    def open_explorer(self) -> None:
+        """통영상 탐색기를 따로 도는 창으로 연다 (재생 중인 파일의 폴더, 그 파일을 골라 둠).
+
+        썸네일·장면 미리보기를 만드는 일이 이 프로세스(재생 화면)와 섞이지 않게 explorer/ 는 다른 프로세스다.
+        켜져 있으면 통로로 보내 바로 보이고, 없으면 띄운다. 이 함수는 기다리지 않는다 (재생이 끊기지 않게).
+        """
+        cur = self._current if (self._current and not is_url(self._current) and os.path.isfile(self._current)) else ""
+        folder = os.path.dirname(cur) if cur else ""
+        if self._explorer is None:
+            self._explorer = ipc.ExplorerLauncher(self)
+        self._explorer.open(folder, cur)
+        self.statusBar().showMessage("통영상 탐색기를 여는 중…", 2500)
 
     def open_file_dialog(self) -> None:
         exts = " ".join(f"*{e}" for e in sorted(MEDIA_EXTENSIONS))
@@ -3777,6 +3773,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e: QCloseEvent) -> None:
         self.edge.close_all()
+        if self._explorer is not None:
+            self._explorer.quit_hidden()     # 숨어 있는 탐색기는 함께 끝냄 (보이는 탐색기는 그대로)
         self.autodl.shutdown()
         self.downloads.cancel_all()
         self.settings.library_folders = self.library.folders
@@ -3784,30 +3782,8 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 
-def _instance_name() -> str:
-    """이미 켜진 ClassPlayer 와 이야기할 통로 이름 (사용자마다 따로)."""
-    import getpass
-    import re
-    try:
-        user = getpass.getuser()
-    except Exception:  # noqa: BLE001
-        user = "user"
-    return "ClassPlayer-" + re.sub(r"[^A-Za-z0-9_.-]", "_", user)[:40]
-
-
-def _send_to_running(paths: list[str]) -> bool:
-    """이미 켜진 ClassPlayer 가 있으면 파일을 넘기고 True (탐색기 '연결 프로그램' 이 창을 하나 더 띄우지 않게)."""
-    import json
-    from PySide6.QtNetwork import QLocalSocket
-    sock = QLocalSocket()
-    sock.connectToServer(_instance_name())
-    if not sock.waitForConnected(500):
-        return False
-    sock.write(json.dumps({"open": paths}).encode("utf-8") + b"\n")
-    sock.flush()
-    sock.waitForBytesWritten(1500)
-    sock.disconnectFromServer()
-    return True
+_instance_name = ipc.instance_name
+_send_to_running = ipc.send_to_running
 
 
 def _listen_for_others(win: "MainWindow"):
@@ -3868,6 +3844,9 @@ class _FileOpenFilter(QObject):
 
 
 def main() -> None:
+    if len(sys.argv) >= 2 and sys.argv[1] == "--explorer":      # `classplayer --explorer` (개발 실행 진입점)
+        from classplayer.explorer.app import main as explorer_main
+        sys.exit(explorer_main(sys.argv[1:]))
     bootstrap.setup_library_paths()
     bootstrap.trust_os_certificates()
     fmt = QSurfaceFormat()

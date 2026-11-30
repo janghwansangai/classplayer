@@ -43,6 +43,27 @@ def is_choco_shim(path: str) -> bool:
 
 
 
+# setup_library_paths 가 바꾸기 전의 라이브러리 검색 경로 (이 프로세스가 띄우는 ClassPlayer 자식에게 돌려준다)
+_LIB_ENV_KEYS = ("DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")
+_ORIGINAL_LIB_ENV = {k: os.environ.get(k) for k in _LIB_ENV_KEYS}
+
+
+def child_env(base: dict | None = None) -> dict[str, str]:
+    """ClassPlayer 가 자기 자신(탐색기·플레이어)을 새 프로세스로 띄울 때의 환경.
+
+    setup_library_paths 는 실행 중에 DYLD_LIBRARY_PATH 를 바꾼다. 맥은 이 값을 프로세스 시작 때만 읽어서 자기에겐
+    해가 없지만, 그 값을 물려받은 자식은 시작부터 그 폴더(/opt/homebrew/lib 등)의 라이브러리를 먼저 써서
+    Qt·libmpv 가 서로 다른 판의 라이브러리를 섞어 쓰다 죽는다 (2026-11-30 실측: 탐색기의 mpv_create 에서 Bus error).
+    """
+    env = dict(os.environ if base is None else base)
+    for k, v in _ORIGINAL_LIB_ENV.items():
+        if v is None:
+            env.pop(k, None)
+        else:
+            env[k] = v
+    return env
+
+
 def bundled_dir() -> Path | None:
     """PyInstaller 등으로 묶였을 때 리소스 폴더."""
     base = getattr(sys, "_MEIPASS", None)

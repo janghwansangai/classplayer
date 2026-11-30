@@ -235,6 +235,7 @@ class MpvWidget(QOpenGLWidget):
 
         self._video_w = 0
         self._video_h = 0
+        self._dims_seen: tuple[Any, Any] = (None, None)    # 마지막으로 알린 (dw, dh)
         self.vr = VrView(hq=vr_hq, max_magnification=vr_max_magnification)
         self.vr_enabled = False
         self._vr_ok = False
@@ -263,8 +264,7 @@ class MpvWidget(QOpenGLWidget):
         m.observe_property("time-pos", self._on_time_pos)
         m.observe_property("duration", lambda _n, v: self.duration_changed.emit(float(v or 0.0)))
         m.observe_property("pause", lambda _n, v: self.pause_changed.emit(bool(v)))
-        m.observe_property("dwidth", self._on_dims)
-        m.observe_property("dheight", self._on_dims)
+        m.observe_property("video-out-params", self._on_dims)
         m.observe_property("media-title", lambda _n, v: self.media_title_changed.emit(str(v or "")))
         # 하드웨어 디코딩이 실패해 CPU 로 넘어가면 "no" 가 온다 → 그것도 알린다
         m.observe_property("hwdec-current", lambda _n, v: v is not None and self.hwdec_changed.emit(str(v)))
@@ -313,12 +313,19 @@ class MpvWidget(QOpenGLWidget):
             return
         self.log_message.emit(level, component, message.rstrip())
 
-    def _on_dims(self, _name: str, _value: Any) -> None:
-        try:
-            w, h = self.mpv.dwidth, self.mpv.dheight
-        except Exception:  # noqa: BLE001
+    def _on_dims(self, _name: str, value: Any) -> None:
+        """영상 표시 크기 (video-out-params 의 dw·dh 를 한 번에 받는다).
+
+        mpv 가 알려 준 값만 쓴다. 이 함수는 mpv 이벤트 스레드에서 도는데, 여기서 mpv 에 다시 물으면(dwidth 읽기)
+        끄는 중(terminate)과 겹칠 때 이미 닫힌 핸들을 써서 죽는다 (2026-11-30 탐색기 종료 때 Segmentation fault 실측).
+        dwidth·dheight 를 따로 관찰하면 파일이 바뀔 때 '새 폭 + 옛 높이' 가 잠깐 나와서 한 묶음 값을 쓴다.
+        """
+        if not isinstance(value, dict):
+            self._dims_seen = (None, None)          # 파일이 바뀌는 중 → 다음 크기는 꼭 알린다
             return
-        if w and h:
+        w, h = value.get("dw"), value.get("dh")
+        if w and h and (w, h) != self._dims_seen:
+            self._dims_seen = (w, h)
             self.video_size_changed.emit(int(w), int(h))
 
     def _set_video_size(self, w: int, h: int) -> None:
