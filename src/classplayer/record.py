@@ -91,6 +91,11 @@ class LocalRecordRequest:
         return unique_path(Path(self.out_dir) / name), fmt
 
 
+# MP3 녹음 품질 (2026-12-19 사용자 신고 "녹음이 먹먹하다"): 예전 고정 192k 는 LAME 가 16kHz 위를 잘라
+# 유튜브 원본(opus, 20kHz 까지)보다 답답하게 들렸다. V0(가변, 평균 약 250~280k)는 원본과 고음이 같다.
+MP3_QUALITY = ["-q:a", "0"]
+
+
 def build_ffmpeg_cmd(r: LocalRecordRequest, out: Path, fmt: str | None) -> list[str]:
     cmd = [r.ffmpeg or "ffmpeg", "-y", "-hide_banner", "-nostats", "-loglevel", "error", "-progress", "pipe:1"]
     if r.start is not None and r.start > 0:
@@ -99,7 +104,7 @@ def build_ffmpeg_cmd(r: LocalRecordRequest, out: Path, fmt: str | None) -> list[
     if r.start is not None and r.end is not None:
         cmd += ["-t", f"{max(0.1, r.end - r.start):.3f}"]
     if r.audio:
-        cmd += ["-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-b:a", "192k"]
+        cmd += ["-map", "0:a:0", "-vn", "-c:a", "libmp3lame", *MP3_QUALITY]
     elif r.accurate:
         cmd += ["-map", "0:v", "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
                 "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"]

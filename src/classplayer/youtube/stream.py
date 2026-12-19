@@ -33,6 +33,9 @@ class ResolvedStream:
     subtitles: list[tuple[str, str, str]] = field(default_factory=list)   # (lang, 이름, url)
     storyboards: list[dict[str, Any]] = field(default_factory=list)
     client: str = ""             # 주소를 받은 방식 (기본이면 빈 값)
+    available_at: float = 0.0    # 유튜브가 이 시각(Unix)부터 주소를 열어 준다 (광고 시간만큼 막아 둠, 0=바로)
+    audio_later: str = ""        # 막혀 있던 원래(좋은) 소리 주소 — audio_later_at 이 지나면 바꿔 낀다
+    audio_later_at: float = 0.0
     exhausted: bool = False      # 모든 방식을 시도했는데도 확인에 실패한 주소
 
 
@@ -49,6 +52,60 @@ def _pick_sub_url(entry: dict[str, Any] | None) -> str:
     return ""
 
 
+def _is_video(f: dict[str, Any]) -> bool:
+    return f.get("vcodec") not in (None, "none")
+
+
+def _is_audio(f: dict[str, Any]) -> bool:
+    return f.get("acodec") not in (None, "none")
+
+
+def _abr(f: dict[str, Any]) -> float:
+    return float(f.get("abr") or f.get("tbr") or 0)
+
+
+def ready_formats(info: dict[str, Any], chosen: list[dict[str, Any]],
+                  now: float | None = None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """유튜브가 아직 막아 둔 주소(available_at 이 미래) 대신 지금 열리는 같은 종류의 주소로 바꾼다.
+
+    돌려주는 값: (지금 열 주소들, 나중에 바꿔 낄 원래 소리 — 소리를 낮은 음질로 바꿨을 때만, 아니면 None).
+
+    2026-12-19 사용자 신고 '유튜브 영상 소리가 안 나옴'(0_FHPJIhNBw): 유튜브가 영상 앞 광고 길이만큼 새 주소를
+    막아 둔다(yt-dlp 2026.12 가 available_at 으로 알려 줌, 다운로드는 그만큼 기다림). 영상(HLS)은 바로 열리고
+    소리(TV 방식 DASH 251)는 4~5초 뒤에야 열려서, 바로 재생하면 mpv 가 소리만 403 을 받고 소리 없이 틀었다.
+    그때 바로 열리는 소리는 139(HE-AAC 49k, 22kHz — 먹먹함)뿐이라, 우선 그걸로 틀고 막힘이 풀리면 원래 소리로 바꾼다.
+    지금 열리는 후보가 없으면 원래 것을 그대로 두고 available_at 까지 기다리게 한다.
+    """
+    now = time.time() if now is None else now
+
+    def ready(f: dict[str, Any]) -> bool:
+        return float(f.get("available_at") or 0) <= now + 1
+
+    if all(ready(f) for f in chosen):
+        return chosen, None
+    formats = [f for f in (info.get("formats") or []) if f.get("url") and ready(f)
+               and not str(f.get("format_id", "")).startswith("sb")]
+    out: list[dict[str, Any]] = []
+    later: dict[str, Any] | None = None
+    for f in chosen:
+        if ready(f):
+            out.append(f)
+            continue
+        if _is_video(f) and not _is_audio(f):
+            h = int(f.get("height") or 0)
+            cands = [g for g in formats if _is_video(g) and not _is_audio(g) and int(g.get("height") or 0) <= h]
+            pick = max(cands, key=lambda g: (int(g.get("height") or 0), float(g.get("tbr") or 0)), default=None)
+        elif _is_audio(f) and not _is_video(f):
+            cands = [g for g in formats if _is_audio(g) and not _is_video(g)]
+            pick = max(cands, key=_abr, default=None)
+            if pick is not None and _abr(pick) < 0.8 * _abr(f):
+                later = f
+        else:
+            pick = None
+        out.append(pick if pick is not None else f)
+    return out, later
+
+
 def resolve_info(info: dict[str, Any], url: str) -> ResolvedStream:
     if info.get("_type") == "playlist":
         entries = [e for e in (info.get("entries") or []) if e]
@@ -60,6 +117,11 @@ def resolve_info(info: dict[str, Any], url: str) -> ResolvedStream:
                         height=int(info.get("height") or 0))
     rf = info.get("requested_formats")
     if rf:
+        rf, later = ready_formats(info, list(rf))
+        rs.available_at = max(float(f.get("available_at") or 0) for f in rf)
+        if later is not None:
+            rs.audio_later = str(later["url"])
+            rs.audio_later_at = float(later.get("available_at") or 0)
         for f in rf:
             if f.get("vcodec") not in (None, "none") and not rs.video_url:
                 rs.video_url = str(f["url"])
@@ -67,6 +129,7 @@ def resolve_info(info: dict[str, Any], url: str) -> ResolvedStream:
             elif f.get("acodec") not in (None, "none") and not rs.audio_url:
                 rs.audio_url = str(f["url"])
     elif info.get("url"):
+        rs.available_at = float(info.get("available_at") or 0)
         rs.video_url = str(info["url"])
         rs.user_agent = str((info.get("http_headers") or {}).get("User-Agent") or "")
     if not rs.video_url:
@@ -303,16 +366,23 @@ class StreamResolver(QObject):
 
     @staticmethod
     def _url_ok(rs: ResolvedStream) -> bool:
-        """주소 앞부분 1KB 를 받아 보아 유튜브가 거절(403)하는지 미리 확인한다 (0.1~0.3초)."""
+        """주소 앞부분 1KB 를 받아 보아 유튜브가 거절(403)하는지 미리 확인한다 (0.1~0.3초).
+
+        끝을 열어 둔 범위(bytes=0-)로 묻는다 — mpv 가 그렇게 연다. 2026-12-19 실측: 거절된 주소가
+        'bytes=0-1023' 처럼 작은 범위에는 206 으로 답하고 'bytes=0-'·중간 범위에는 403 → 예전 확인을 통과해
+        소리 없이 재생됐다 (yt-dlp 가 유튜브 새 플레이어 코드를 못 풀었을 때, 0_FHPJIhNBw).
+        """
         import urllib.error
         import urllib.request
 
         from classplayer.bootstrap import https_open
+        if rs.available_at > time.time() + 1:
+            return True       # 광고 시간만큼 막아 둔 주소: 지금 물으면 403 이라 확인 못 함 → 앱이 그때까지 기다렸다 연다
         for u in (rs.video_url, rs.audio_url):
             if not u or "googlevideo.com" not in u:
                 continue
             req = urllib.request.Request(u, headers={"User-Agent": rs.user_agent or "Mozilla/5.0",
-                                                     "Range": "bytes=0-1023"})
+                                                     "Range": "bytes=0-"})
             try:
                 with https_open(req, timeout=8) as r:
                     r.read(1024)

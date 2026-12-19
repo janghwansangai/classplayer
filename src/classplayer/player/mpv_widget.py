@@ -148,6 +148,7 @@ class MpvWidget(QOpenGLWidget):
     media_title_changed = Signal(str)
     file_loaded = Signal(str)
     load_failed = Signal(int)
+    audio_failed = Signal()            # 따로 받는 소리 주소(유튜브)를 못 열었다 → 영상만 소리 없이 재생되는 중
     subs_changed = Signal(bool)        # 자막이 화면에 나오는지          # 열기 실패 (mpv 오류 번호)
     eof_reached = Signal()
     hwdec_changed = Signal(str)
@@ -251,6 +252,7 @@ class MpvWidget(QOpenGLWidget):
 
         self.dual_lens_px = int(os.environ.get("CLASSPLAYER_DUAL_LENS_PX", "0") or 0)
         self._pending_subs: list[tuple[str, str, str]] = []
+        self._stream_audio_url = ""      # play_stream 으로 따로 연 소리 주소 (못 열면 audio_failed)
         self._press_pos: QPointF | None = None
         self._drag_last: QPointF | None = None
         self._dragged = False
@@ -309,6 +311,13 @@ class MpvWidget(QOpenGLWidget):
             # 그래픽 카드가 프레임을 못 풀었다: 그 자리 화면이 번지고, 3번이면 mpv 가 CPU 로 바꾼다
             self.hwdec_errors += 1
             self.hwdec_error.emit(self.hwdec_errors)
+        audio_url = getattr(self, "_stream_audio_url", "")     # mpv 를 만드는 중에도 로그가 온다
+        if component == "cplayer" and message.startswith("Can not open external file") and audio_url:
+            # 2026-12-19 사용자 신고 '유튜브 영상 소리가 안 나옴': 영상은 열리고 소리 주소만 403 이면 mpv 는
+            # 소리 없이 계속 재생한다(오류로 끝나지 않음) → 앱이 알아채고 주소를 새로 받게 알린다
+            from urllib.parse import unquote
+            if unquote(audio_url)[:160] in unquote(message):
+                self.audio_failed.emit()
         if level in ("info", "v", "debug", "trace"):
             return
         self.log_message.emit(level, component, message.rstrip())
@@ -507,6 +516,7 @@ class MpvWidget(QOpenGLWidget):
         self.mpv["ytdl"] = False
         if audio_url:
             self.mpv["audio-files"] = [audio_url]
+        self._stream_audio_url = audio_url
         if user_agent:
             self.mpv["user-agent"] = user_agent
         if title:
@@ -579,8 +589,22 @@ class MpvWidget(QOpenGLWidget):
         except Exception:  # noqa: BLE001
             return False
 
+    def upgrade_audio(self, current_url: str, better_url: str) -> None:
+        """지금 틀고 있는 (낮은 음질) 소리 대신 더 좋은 소리 주소를 붙여 고른다. 그새 다른 영상으로 바뀌었으면 안 함.
+
+        유튜브가 좋은 소리 주소를 광고 시간만큼 막아 두었다가 풀어 줄 때 쓴다 (youtube.stream.ready_formats).
+        실패하면(403 등) mpv 가 지금 소리를 그대로 둔다 — audio_failed 는 처음 연 소리 주소에만 반응한다.
+        """
+        if not better_url or self._stream_audio_url != current_url:
+            return
+        try:
+            self.mpv.command_async("audio-add", better_url, "select", "원래 음질")
+        except Exception:  # noqa: BLE001
+            pass
+
     def _reset_stream_options(self) -> None:
         self._pending_subs = []
+        self._stream_audio_url = ""
         try:
             self.mpv["ytdl"] = True
             self.mpv["audio-files"] = []

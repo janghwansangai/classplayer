@@ -583,3 +583,61 @@ def test_playlist_replace_path(tmp_path):
     st2 = PlaylistStore(path=tmp_path / "pl.json")
     assert [i.target for i in st2.get(a).items][0].endswith("화산 수업.MP4")
     assert st2.replace_path(old, "x") == 0
+
+
+def test_mp3_recording_keeps_high_frequencies(tmp_path):
+    """2026-12-19 '녹음이 먹먹하다': 고정 192k 는 LAME 가 16kHz 위를 잘랐다 → V0(-q:a 0)."""
+    from classplayer.record import LocalRecordRequest, build_ffmpeg_cmd
+    from classplayer.youtube.download import DownloadJob, DownloadRequest
+
+    r = LocalRecordRequest(src="/tmp/a.mp4", out_dir=str(tmp_path), title="t", audio=True)
+    out, fmt = r.output_path()
+    cmd = build_ffmpeg_cmd(r, out, fmt)
+    i = cmd.index("libmp3lame")
+    assert cmd[i + 1:i + 3] == ["-q:a", "0"] and "192k" not in cmd
+    opts = DownloadJob(DownloadRequest(url="https://youtu.be/x", out_dir=str(tmp_path), preset="audio"))._build_opts()
+    pp = [p for p in opts["postprocessors"] if p["key"] == "FFmpegExtractAudio"][0]
+    assert pp["preferredcodec"] == "mp3" and pp["preferredquality"] == "0"
+
+
+def _yt_fmt(fid, kind, at=0.0, abr=0.0, height=0, tbr=0.0):
+    f = {"format_id": fid, "url": f"https://x.googlevideo.com/videoplayback?itag={fid}", "available_at": at,
+         "vcodec": "vp9" if kind == "v" else "none", "acodec": "opus" if kind == "a" else "none",
+         "abr": abr or None, "height": height or None, "tbr": tbr or abr or None}
+    return f
+
+
+def test_youtube_held_audio_replaced_then_upgraded():
+    """2026-12-19 '유튜브 소리 안 나옴': 유튜브가 광고 길이만큼 소리 주소를 막아 둠(available_at).
+    지금 열리는 소리로 먼저 틀고, 원래 소리는 풀리면 바꿔 낀다."""
+    from classplayer.youtube.stream import ready_formats, resolve_info
+
+    now = 1000.0
+    v616 = _yt_fmt("616", "v", at=now - 2, height=1080, tbr=2800)
+    a139 = _yt_fmt("139", "a", at=now - 2, abr=49)
+    a251 = _yt_fmt("251", "a", at=now + 5, abr=129)
+    a140 = _yt_fmt("140", "a", at=now + 5, abr=129)
+    info = {"id": "abc", "title": "t", "formats": [a139, a140, a251, v616], "requested_formats": [v616, a251]}
+    out, later = ready_formats(info, [v616, a251], now=now)
+    assert [f["format_id"] for f in out] == ["616", "139"] and later is a251
+    # 모두 열려 있으면 그대로
+    assert ready_formats(info, [v616, a139], now=now) == ([v616, a139], None)
+    # 지금 열리는 소리가 없으면 원래 것을 두고 기다리게 한다
+    info2 = {"formats": [a251, v616]}
+    out2, later2 = ready_formats(info2, [v616, a251], now=now)
+    assert out2 == [v616, a251] and later2 is None
+    # 막힌 영상은 지금 열리는 같은 높이 이하 영상으로
+    v248 = _yt_fmt("248", "v", at=now + 5, height=1080, tbr=430)
+    v232 = _yt_fmt("232", "v", at=now - 2, height=720, tbr=280)
+    out3, _ = ready_formats({"formats": [v232, v248, a139]}, [v248, a139], now=now)
+    assert [f["format_id"] for f in out3] == ["232", "139"]
+
+    import time as _t
+    real = _t.time()
+    for f in (v616, a139):
+        f["available_at"] = real - 2
+    for f in (a251, a140):
+        f["available_at"] = real + 5
+    rs = resolve_info(info, "https://youtu.be/abc")
+    assert "itag=139" in rs.audio_url and "itag=251" in rs.audio_later
+    assert rs.audio_later_at > real and rs.available_at < real

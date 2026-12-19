@@ -1290,6 +1290,7 @@ class MainWindow(QMainWindow):
         p.vr_changed.connect(self._on_vr_changed)
         p.buffering_changed.connect(self._on_buffering)
         p.load_failed.connect(self._on_load_failed)
+        p.audio_failed.connect(self._on_audio_failed)
         p.eof_reached.connect(self._on_eof)
         p.subs_changed.connect(self._on_subs_changed)
         self.resolver.started.connect(self._on_resolve_started)
@@ -1620,6 +1621,9 @@ class MainWindow(QMainWindow):
         self._awaiting_resolve = False
         self._mpv_fallback = False
         self._refetching = False
+        self._audio_retries = 0
+        self._resume_at = 0.0
+        self._pending_rs = None
         if self._current_is_youtube:
             self.lbl_title.setText("유튜브 정보 가져오는 중…")
             self.resolver.resolve(target)
@@ -1900,15 +1904,39 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"유튜브: {how}", 6000)
         if getattr(self, "_retry_plan", None) is not None and rs.height and rs.height < 720:
             self._lowq_note = f"유튜브가 고화질 주소를 거절해 {rs.height}p 로 재생합니다"
-        self._show_loading("영상을 불러오는 중…")
-        self.player.play_stream(rs.video_url, rs.audio_url, title=rs.title, user_agent=rs.user_agent,
-                                subtitles=rs.subtitles, start=start_seconds(rs.url))
+        import time as _time
+        self._pending_rs = rs
+        wait = float(getattr(rs, "available_at", 0.0) or 0.0) - _time.time()
+        if wait > 0.5:
+            # 유튜브가 광고 길이만큼 새 주소를 막아 둔다 (지금 열리는 다른 주소도 없을 때) → 풀릴 때까지 기다렸다 연다
+            self._show_loading(f"유튜브가 {wait:.0f}초 뒤에 영상을 보내 줍니다…")
+            QTimer.singleShot(int(wait * 1000) + 300,
+                              lambda r=rs: self._pending_rs is r and r.url == self._current and self._play_resolved(r))
+        else:
+            self._play_resolved(rs)
         self._on_title(rs.title)
         if rs.storyboards:
             self.thumbs.load_storyboard(rs.storyboards)
         vid = rs.video_id or youtube_video_id(rs.url)
         if vid and self.a_sponsor.isChecked():
             self.skipper.load(vid)
+
+    def _play_resolved(self, rs) -> None:
+        import time as _time
+        self._pending_rs = None
+        self._show_loading("영상을 불러오는 중…")
+        start = getattr(self, "_resume_at", 0.0) or start_seconds(rs.url)   # 소리를 다시 받았으면 보던 자리부터
+        self._resume_at = 0.0
+        audio, later = rs.audio_url, getattr(rs, "audio_later", "")
+        if later and rs.audio_later_at <= _time.time() + 1:
+            audio, later = later, ""       # (저장해 둔 주소 등) 원래 소리가 이미 풀렸으면 처음부터 그것으로
+        self.player.play_stream(rs.video_url, audio, title=rs.title, user_agent=rs.user_agent,
+                                subtitles=rs.subtitles, start=start)
+        if later:
+            # 우선 바로 열리는 낮은 음질 소리로 틀고, 원래 소리가 풀리면 바꿔 낀다 (stream.ready_formats)
+            delay = max(0.0, rs.audio_later_at - _time.time()) + 0.5
+            QTimer.singleShot(int(delay * 1000),
+                              lambda a=audio, u=later: self.player.upgrade_audio(a, u))
 
     def _on_stream_failed(self, url: str, message: str) -> None:
         if url != self._current:
@@ -1943,6 +1971,33 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(2000, poll)
 
         QTimer.singleShot(2000, poll)
+
+    def _on_audio_failed(self) -> None:
+        """유튜브 소리 주소만 거절돼 영상이 소리 없이 재생되는 중 → 주소를 새로 받아 보던 자리부터 다시 연다.
+
+        2026-12-19 사용자 신고(0_FHPJIhNBw 소리 안 나옴): 받은 소리 주소가 작은 범위만 허락하고 실제 재생은 403.
+        mpv 는 이때 오류로 끝내지 않고 영상만 틀며, 앱은 그 주소를 5시간 저장해 두어 다시 열어도 계속 소리가 없었다.
+        """
+        cur = self._current
+        if not cur or not self._current_is_youtube or getattr(self, "_awaiting_resolve", False):
+            return
+        self.resolver.forget(cur)          # 거절된 주소를 저장해 두지 않는다
+        self._audio_retries = getattr(self, "_audio_retries", 0) + 1
+        print(f"[youtube] 소리 주소를 못 열었음 → 다시 받기 {self._audio_retries}번째", file=sys.stderr)
+        if self._audio_retries > 2:
+            self.notify("유튜브가 이 영상의 소리를 보내 주지 않습니다. 잠시 뒤 다시 시도해 주세요", 15000,
+                        "다시 시도", lambda u=cur: self.open_target(u))
+            return
+        self._resume_at = float(self.player.property("time-pos") or 0.0)
+        self.resolver.last_from_cache = False
+        self._show_loading("소리를 불러오지 못해 다시 받는 중…")
+        self.statusBar().showMessage("유튜브가 소리 주소를 거절해 새로 받습니다", 6000)
+        self._awaiting_resolve = True
+        if self._audio_retries == 1:
+            self.resolver.resolve(cur, fresh=True)
+        else:
+            clients = (self.resolver.fallback_clients or [None])[0]
+            self.resolver.resolve(cur, clients=clients) if clients else self.resolver.resolve(cur, fresh=True)
 
     def _on_load_failed(self, err: int) -> None:
         cur = self._current
@@ -3970,6 +4025,14 @@ def _run_selftest(app: QApplication, win: "MainWindow", target: str) -> None:
                         "estimated": p.property("estimated-display-fps"), "jitter": p.property("vsync-jitter"),
                         "fallback": p.sync_fallback, "on": p.display_sync, "gl": p.gl_renderer}
         info["current"] = win._current
+        # 소리가 실제로 나오는지 (2026-12-19 '유튜브 소리 안 나옴' 신고 대응)
+        info["audio"] = {"codec": p.property("audio-codec-name"), "aid": p.property("aid"),
+                         "rate": p.property("audio-params/samplerate"),
+                         "channels": p.property("audio-params/channel-count"),
+                         "ao": p.property("current-ao"), "mute": p.property("mute"),
+                         "volume": p.property("volume"),
+                         "tracks": [f"{t.get('id')}:{t.get('codec')}{'*' if t.get('selected') else ''}"
+                                    for t in (p.property("track-list") or []) if t.get("type") == "audio"]}
         info["side_collapsed"] = not any(d.isVisible() for d in win._left_docks.values())
         src = win._current if target == "argv" else target
         if not src or is_url(src) or not p.cloud:
@@ -3992,7 +4055,7 @@ def _run_selftest(app: QApplication, win: "MainWindow", target: str) -> None:
         win.close()
         app.exit(0 if ok else 1)
 
-    QTimer.singleShot(6000, report)
+    QTimer.singleShot(int(float(os.environ.get("CLASSPLAYER_SELFTEST_WAIT", "6")) * 1000), report)
 
 
 if __name__ == "__main__":

@@ -139,7 +139,8 @@ class DownloadJob(QObject):
             # SponsorBlock 은 _open_ydl() 이 '실패해도 괜찮은' 판으로 붙인다 (학교망 인증서 등으로 실패해도 영상은 저장)
             postprocessors.append({"key": "ModifyChapters", "remove_sponsor_segments": cats, "force_keyframes": False})
         if preset.audio_only:
-            postprocessors.append({"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"})
+            # "0" = LAME V0 (yt-dlp 는 10 이하를 가변 품질로 본다). 예전 "192"(고정 192k)는 16kHz 위를 잘라 먹먹했다
+            postprocessors.append({"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "0"})
 
         opts: dict[str, Any] = {
             "format": preset.fmt,
