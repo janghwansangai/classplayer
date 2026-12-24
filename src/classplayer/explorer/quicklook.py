@@ -124,10 +124,7 @@ class QuickLook(QWidget):
         비동기로 보낸다."""
         if self.player is None:
             return
-        try:
-            self.player.mpv.command_async("stop")
-        except Exception:  # noqa: BLE001
-            pass
+        self.player.stop()
 
     def ensure_player(self) -> bool:
         """mpv 를 처음 한 번 만든다 (탐색기를 띄우고 잠시 뒤 미리 만들어 Space 가 바로 되게)."""
@@ -183,10 +180,7 @@ class QuickLook(QWidget):
         self.slider.setValue(0)
         self.time.setText("0:00 / …")
         self.player.play(e.path)
-        try:
-            self.player.mpv["pause"] = False
-        except Exception:  # noqa: BLE001
-            pass
+        self.player.set_pause(False)
 
     def _message(self, text: str) -> None:
         self._stop()
@@ -247,10 +241,7 @@ class QuickLook(QWidget):
         self._muted = bool(on)
         self.settings.q.setValue("explorer/mute", self._muted)
         if self.player is not None:
-            try:
-                self.player.mpv["mute"] = self._muted
-            except Exception:  # noqa: BLE001
-                pass
+            self.player.set_prop("mute", self._muted)
         self._update_mute_icon()
 
     def _update_mute_icon(self) -> None:

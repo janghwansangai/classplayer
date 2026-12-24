@@ -9,19 +9,24 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QRectF, QSize, QStandardPaths, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QFileSystemWatcher, QObject, QPoint, QRectF, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath,
+                           QPixmap)
+from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+                               QPushButton)
 
 from classplayer.bootstrap import AUDIO_EXTENSIONS, MEDIA_EXTENSIONS, NO_WINDOW, is_cloud_file
 from classplayer.ui import icons
-from classplayer.ui.now_playing import LIBRARY_COLOR, PLAY_ROLE, NowPlayingDelegate
+from classplayer.ui.now_playing import LIBRARY_COLOR
+from classplayer.ui.side import THUMB, Action, ElideLabel, Row, RowList, SidePanel
 
-THUMB_W, THUMB_H = 96, 56
+THUMB_W = 96               # 캐시에 만들어 두는 썸네일 폭의 절반 (실제 192px)
+SAVED_NAME = "받은 영상·녹화"   # 저장 폴더(받기·녹화·녹음)의 이름
 REC_TAGS = ("[녹화", "[녹음")
 
 
@@ -32,7 +37,7 @@ class Entry:
     folder: str
     size: int
     mtime: float
-    root: str = ""        # 이 파일을 찾은 라이브러리 폴더 (목록에서 폴더별로 묶을 때)
+    root: str = ""        # 이 파일을 찾은 폴더 (목록에서 폴더별로 묶을 때)
 
 
 # 영상이 들어 있을 리 없는 폴더 (프로그램 코드·시스템 폴더). 통째로 건너뛴다.
@@ -52,6 +57,11 @@ def is_app_saved(name: str) -> bool:
 def is_downloaded_name(name: str) -> bool:
     """미리 받기(yt-dlp)로 저장한 파일 이름인지 (녹화·녹음 제외)."""
     return bool(_YTDLP_NAME.search(name)) and not any(t in name for t in REC_TAGS)
+
+
+def clean_title(name: str) -> str:
+    """목록에 보일 이름: 확장자와 받은 영상 끝의 유튜브 ID '[xxxxxxxxxxx]' 를 뺀다."""
+    return (_YTDLP_NAME.sub("", name).rstrip() if is_downloaded_name(name) else "") or Path(name).stem
 
 
 def looks_like_mpegts(path: str) -> bool:
@@ -124,21 +134,21 @@ def _human_size(n: int) -> str:
 
 
 class _ScanNotifier(QObject):
-    done = Signal(object)
+    done = Signal(object, object)           # 목록, 이미 만들어 둔 썸네일·길이
     thumb = Signal(str, str, float, bool)   # path, 썸네일 파일, 길이(초), 360도 여부
 
 
 def badge_pixmap(jpg: str, dur: float, spherical: bool, audio: bool) -> QPixmap:
-    """시안 C 목록 썸네일: 둥근 모서리 + 왼쪽 위 360° 배지 + 오른쪽 아래 길이."""
+    """목록 썸네일: 둥근 모서리 + 왼쪽 위 360° 배지 + 오른쪽 아래 길이."""
     dpr = 2.0
-    w, h = int(THUMB_W * dpr), int(THUMB_H * dpr)
+    w, h = int(THUMB.width() * dpr), int(THUMB.height() * dpr)
     pm = QPixmap(w, h)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     clip = QPainterPath()
-    clip.addRoundedRect(QRectF(0, 0, w, h), 7 * dpr, 7 * dpr)
+    clip.addRoundedRect(QRectF(0, 0, w, h), 6 * dpr, 6 * dpr)
     p.setClipPath(clip)
     src = QPixmap(jpg) if jpg else QPixmap()
     if not src.isNull():
@@ -149,8 +159,8 @@ def badge_pixmap(jpg: str, dur: float, spherical: bool, audio: bool) -> QPixmap:
         g.setColorAt(0, QColor("#3b2f12" if audio else "#2c3e6b"))
         g.setColorAt(1, QColor("#1b1206" if audio else "#17213a"))
         p.fillRect(0, 0, w, h, g)
-        ic = icons.pixmap("music" if audio else "play", "#fbbf24" if audio else "#8b8e99", 22, dpr)
-        p.drawPixmap((w - ic.width()) // 2, (h - ic.height()) // 2, ic)
+        ic = icons.pixmap("music" if audio else "play", "#fbbf24" if audio else "#8b8e99", 18, dpr)
+        p.drawPixmap(QRectF((w - 18 * dpr) / 2, (h - 18 * dpr) / 2, 18 * dpr, 18 * dpr), ic, QRectF(ic.rect()))
     f = QFont()
     f.setPixelSize(int(10 * dpr))
     f.setBold(True)
@@ -159,7 +169,7 @@ def badge_pixmap(jpg: str, dur: float, spherical: bool, audio: bool) -> QPixmap:
     if dur:
         t = _fmt_dur(dur)
         tw = fm.horizontalAdvance(t) + int(8 * dpr)
-        r = QRectF(w - tw - 4 * dpr, h - 16 * dpr - 4 * dpr, tw, 16 * dpr)
+        r = QRectF(w - tw - 3 * dpr, h - 15 * dpr - 3 * dpr, tw, 15 * dpr)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(0, 0, 0, 170))
         p.drawRoundedRect(r, 4 * dpr, 4 * dpr)
@@ -168,7 +178,7 @@ def badge_pixmap(jpg: str, dur: float, spherical: bool, audio: bool) -> QPixmap:
     if spherical:
         t = "360°"
         tw = fm.horizontalAdvance(t) + int(8 * dpr)
-        r = QRectF(4 * dpr, 4 * dpr, tw, 16 * dpr)
+        r = QRectF(3 * dpr, 3 * dpr, tw, 15 * dpr)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor("#f59e0b"))
         p.drawRoundedRect(r, 4 * dpr, 4 * dpr)
@@ -253,23 +263,6 @@ class LibraryThumbs:
         return (str(jpg) if jpg.exists() else ""), dur, sph
 
 
-FOLDER_QSS = """
-#folderrow { border: 1px solid transparent; border-radius: 8px; }
-#folderrow:hover { background: #1f2026; }
-#folderrow[selected="true"] { background: #3b2f12; border-color: #5a4512; }
-#folderrow QLabel { background: transparent; }
-#folderico { background: #26272e; border-radius: 7px; color: #d9dbe3; }
-#folderico[save="true"] { background: #3b2f12; color: #fbbf24; }
-QPushButton#mini { min-height: 22px; max-height: 22px; padding: 0 8px; border-radius: 6px; background: #26272e;
-                   font-size: 11.5px; color: #d9dbe3; border: none; }
-QPushButton#mini:hover { background: #30313a; }
-QPushButton#mini[danger="true"] { color: #f87171; }
-QPushButton#outline { background: transparent; border: 1px solid #f59e0b; color: #fbbf24; border-radius: 8px;
-                      padding: 2px 10px; min-height: 24px; max-height: 26px; font-weight: 600; }
-QPushButton#outline:hover { background: #3b2f12; }
-QToolButton#foldhead { border: none; background: transparent; font-weight: 700; color: #e7e8ec; padding: 2px 0; }
-"""
-
 FILE_MANAGER = "Finder" if sys.platform == "darwin" else "탐색기"
 
 
@@ -279,205 +272,98 @@ def short_path(path: str) -> str:
     return "~" + path[len(home):] if path.startswith(home) else path
 
 
-class _ElideLabel(QLabel):
-    """폭에 맞춰 가운데를 … 로 줄이는 한 줄 글 (긴 경로용)."""
-
-    def __init__(self, text: str = "", parent=None, mode=Qt.TextElideMode.ElideMiddle) -> None:
-        super().__init__(parent)
-        self._full = text
-        self._mode = mode
-        self.setMinimumWidth(10)
-        self.setText(text)
-
-    def set_full(self, text: str) -> None:
-        self._full = text
-        self._update()
-
-    def resizeEvent(self, e) -> None:  # noqa: N802
-        super().resizeEvent(e)
-        self._update()
-
-    def _update(self) -> None:
-        shown = self.fontMetrics().elidedText(self._full, self._mode, max(10, self.width()))
-        super().setText(shown)
-        # 줄여 보일 때는 마우스를 올리면 전체 글 (긴 폴더 이름·경로)
-        self.setToolTip(self._full if shown != self._full else "")
+def path_key(path: str) -> str:
+    """같은 파일인지 견줄 때 쓰는 열쇠 (윈도우의 / 와 \\, 대소문자, 맥 한글 자모 차이를 없앤다)."""
+    return unicodedata.normalize("NFC", os.path.normcase(os.path.normpath(path)))
 
 
-class _FolderRow(QFrame):
-    """'내 폴더' 한 줄: 아이콘 · 이름·영상 수 · 경로 · (열기 / 빼기 또는 바꾸기)."""
+class LibraryPanel(SidePanel):
+    """'내 영상' 창: 찾기 + 폴더 추가 → 폴더별 묶음 → 영상 줄 (＋ 로 재생목록에 담기)."""
 
-    clicked = Signal(str)
-
-    def __init__(self, root: str, title: str, sub: str, icon: str, tip: str, actions: list, save: bool = False,
-                 parent=None) -> None:
-        super().__init__(parent)
-        self.root = root
-        self.setObjectName("folderrow")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(tip)
-        ico = QLabel()
-        ico.setObjectName("folderico")
-        ico.setProperty("save", save)
-        ico.setFixedSize(26, 26)
-        ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ico.setPixmap(icons.pixmap(icon, "#fbbf24" if save else "#d9dbe3", 15))
-        name = _ElideLabel(title, mode=Qt.TextElideMode.ElideRight)   # 긴 폴더 이름이 줄 폭을 밀어내지 않게
-        name.setStyleSheet("font-weight:600; font-size:13px;")
-        path = _ElideLabel(sub)
-        path.setStyleSheet("color:#8b8e99; font-size:11px;")
-        body = QVBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(0)
-        body.addWidget(name)
-        body.addWidget(path)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(8, 5, 6, 5)
-        row.setSpacing(8)
-        row.addWidget(ico)
-        row.addLayout(body, 1)
-        for text, tip_a, slot, danger in actions:
-            b = QPushButton(text)
-            b.setObjectName("mini")
-            b.setProperty("danger", danger)
-            b.setToolTip(tip_a)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.clicked.connect(slot)
-            row.addWidget(b)
-
-    def set_selected(self, on: bool) -> None:
-        self.setProperty("selected", on)
-        self.style().unpolish(self)
-        self.style().polish(self)
-
-    def mousePressEvent(self, e) -> None:  # noqa: N802
-        if e.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.root)
-        super().mousePressEvent(e)
-
-
-class LibraryPanel(QWidget):
     play_requested = Signal(str)
     folders_changed = Signal(list)
     open_saved_requested = Signal()
     change_saved_requested = Signal()        # 저장 폴더 '바꾸기'
+    explorer_requested = Signal(str)         # 폴더를 통영상 탐색기로
+    playlist_toggle_requested = Signal(str)  # ＋ / ✓
 
-    FILTERS = (("all", "전체"), ("360", "360°"), ("saved", "미리 받기"), ("rec", "녹화·녹음"))
-    FILTER_TIPS = {"all": "라이브러리 폴더와 저장 폴더의 영상·소리 전부",
-                   "360": "360도 영상만",
-                   "saved": "유튜브에서 '미리 받기'로 저장한 영상",
-                   "rec": "녹화·녹음 기능으로 저장한 파일 (이름에 [녹화 …]/[녹음 …])"}
-    HEADER_ROLE = Qt.ItemDataRole.UserRole + 1
+    FILTERS = (("all", "모두 보기"), ("360", "360° 영상만"), ("saved", "받은 영상만"), ("rec", "녹화·녹음만"))
 
     def __init__(self, folders: list[str], extra_folders: list[str] | None = None, parent=None,
                  ffmpeg: str | None = None, ffprobe: str | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("library")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        super().__init__("내 영상", "이 컴퓨터에 있는 영상과 음악입니다. ＋를 누르면 재생목록에 담깁니다.",
+                         "재생목록에서 순서 정하기", "담은 영상의 순서를 정하고 차례로 재생합니다", parent)
         self._folders = list(folders)
-        self._extra = list(extra_folders or [])   # 다운로드 폴더처럼 항상 포함되는 폴더
+        self._extra = list(extra_folders or [])   # 저장 폴더처럼 항상 포함되는 폴더
         self._entries: list[Entry] = []
+        self._by_path: dict[str, Entry] = {}
         self._items: dict[str, QListWidgetItem] = {}
-        self._sph: dict[str, bool] = {}
+        self._meta: dict[str, tuple[str, float, bool]] = {}    # 썸네일·길이·360도 (훑는 스레드가 미리 읽어 둔다)
+        self._pix: OrderedDict[str, QPixmap] = OrderedDict()
         self._filter = "all"
-        self._folder_filter = ""          # 고른 라이브러리 폴더 ("" = 모든 폴더)
-        self._now_playing = ""            # 라이브러리에서 재생 중인 파일 (파랑으로 표시)
+        self._folder_filter = ""          # 이 폴더만 보기 ("" = 모든 폴더)
+        self._now_playing = ""            # 여기서 재생 중인 파일 (파랑으로 표시)
         self._collapsed: set[str] = set()  # 접어 둔 폴더 묶음
-        self._thumbs = LibraryThumbs(ffmpeg, ffprobe)
+        self._listed: set[str] = set()     # 고른 재생목록에 담겨 있는 파일 (path_key)
+        self._list_name = ""
+        self._scanned = False
+        self.thumbs = LibraryThumbs(ffmpeg, ffprobe)
         self._thumb_gen = 0
         self._notifier = _ScanNotifier()
         self._notifier.done.connect(self._on_scanned)
         self._notifier.thumb.connect(self._on_thumb)
 
         self.search = QLineEdit()
+        self.search.setObjectName("lead")
         self.search.setToolTip("파일 이름이나 폴더 이름으로 찾기 (⌘⇧F) · 띄어 쓴 낱말은 모두 들어간 것만")
-        self.search.setPlaceholderText("영상 검색…")
-        self.search.setClearButtonEnabled(True)
-        self.search.addAction(QIcon(icons.pixmap("search", "#6b6e7a", 16)), QLineEdit.ActionPosition.LeadingPosition)
-        self.search.textChanged.connect(lambda _t: self._apply_filter())
+        self.search.setPlaceholderText("내 영상 찾기")
+        self.search.addAction(QIcon(icons.pixmap("search", "#8b8e99", 16)), QLineEdit.ActionPosition.LeadingPosition)
+        self.a_filter = QAction(icons.icon("filter", "#9a9daa", "#fbbf24", 16), "골라 보기", self)
+        self.a_filter.setToolTip("골라 보기: 360° 영상만 · 받은 영상만 · 녹화·녹음만 · 폴더 하나만")
+        self.a_filter.triggered.connect(self._show_filter_menu)
+        self.search.addAction(self.a_filter, QLineEdit.ActionPosition.TrailingPosition)
+        self._type_timer = QTimer(self)          # 영상이 많으면 글자마다 다시 그리지 않고 다 친 뒤 한 번만
+        self._type_timer.setSingleShot(True)
+        self._type_timer.timeout.connect(self._apply_filter)
+        self.search.textChanged.connect(lambda _t: self._type_timer.start(180 if len(self._entries) > 300 else 0))
+        self.btn_add = QPushButton(" 폴더 추가")
+        self.btn_add.setObjectName("outline")
+        self.btn_add.setIcon(QIcon(icons.pixmap("plus", "#e7e8ec", 16)))
+        self.btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_add.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_add.setToolTip("컴퓨터의 폴더를 골라 그 안의 영상·음악을 여기에 보여 줍니다 "
+                                "(하위 폴더 포함 · 파일을 옮기거나 복사하지 않아요)")
+        self.btn_add.clicked.connect(self.add_folder_dialog)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(self.search, 1)
+        top.addWidget(self.btn_add)
 
-        chips = QHBoxLayout()
-        chips.setSpacing(6)
-        self._chip_group = QButtonGroup(self)
-        self._chip_group.setExclusive(True)
-        self.chips: dict[str, QPushButton] = {}
-        for key, label in self.FILTERS:
-            b = QPushButton(label)
-            b.setObjectName("chip")
-            b.setCheckable(True)
-            b.setChecked(key == "all")
-            b.setToolTip(self.FILTER_TIPS.get(key, ""))
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.clicked.connect(lambda _c, k=key: self.set_filter(k))
-            self._chip_group.addButton(b)
-            self.chips[key] = b
-            chips.addWidget(b)
-        chips.addStretch(1)
+        # 골라 보는 중일 때만 나오는 띠 (왜 일부만 보이는지 알 수 있게)
+        self.strip = QFrame()
+        self.strip.setObjectName("filterstrip")
+        self.strip_text = ElideLabel("")
+        b_all = QPushButton("모두 보기")
+        b_all.setObjectName("mini")
+        b_all.setToolTip("골라 보기를 풀고 모든 영상을 봅니다")
+        b_all.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b_all.clicked.connect(self.clear_filters)
+        sl = QHBoxLayout(self.strip)
+        sl.setContentsMargins(10, 4, 4, 4)
+        sl.addWidget(self.strip_text, 1)
+        sl.addWidget(b_all)
+        self.strip.hide()
 
-        self.list = QListWidget()
-        self.list.setToolTip("두 번 누르면 재생 · 오른쪽 클릭: 재생목록에 추가·폴더에서 보기 · 폴더 제목 줄을 누르면 접기·펼치기")
-        self.list.setIconSize(QSize(THUMB_W, THUMB_H))
-        self.list.setSpacing(1)
-        self.list.setUniformItemSizes(False)     # 폴더 제목 줄은 높이가 다르다
-        # 긴 제목·폴더 이름은 줄을 바꿔 보여 준다: 제목 최대 2줄 + 폴더·크기 최대 2줄 (NowPlayingDelegate),
-        # 전체 경로는 마우스를 올리면
-        self.list.setItemDelegate(NowPlayingDelegate(self.list))
-        self.list.itemClicked.connect(self._on_clicked)
+        self.list = RowList()
+        self.list.setToolTip("두 번 누르면 재생 · ＋ 재생목록에 담기 · 오른쪽 클릭: 다른 재생목록에 담기·폴더에서 보기")
+        self.list.action_clicked.connect(self._on_action)
+        self.list.head_clicked.connect(lambda root: self.toggle_collapsed(str(root)))
         self.list.itemActivated.connect(self._on_activated)
         self.list.itemDoubleClicked.connect(self._on_activated)
 
-        # ---- 시안 A: '내 폴더' — 넣은 폴더를 한 줄씩, 각 줄 옆에 그 폴더에 대한 버튼 (2026-11-17 사용자 선택)
-        self._folders_open = True
-        self.fold_btn = QToolButton()
-        self.fold_btn.setObjectName("foldhead")
-        self.fold_btn.setToolTip("내 폴더 목록 접기·펼치기 (영상 목록을 넓게 보고 싶을 때 접으세요)")
-        self.fold_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.fold_btn.clicked.connect(self._toggle_folders)
-        self.btn_add = QPushButton("＋ 폴더 추가")
-        self.btn_add.setObjectName("outline")
-        self.btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_add.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_add.setToolTip("컴퓨터의 폴더를 골라 그 안의 영상·음악을 라이브러리에 보여 줍니다 "
-                                "(하위 폴더 포함 · 파일을 옮기거나 복사하지 않아요)")
-        self.btn_add.clicked.connect(self.add_folder_dialog)
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
-        head.addWidget(self.fold_btn)
-        head.addStretch(1)
-        head.addWidget(self.btn_add)
-        self.rows_box = QWidget()
-        self.rows_lay = QVBoxLayout(self.rows_box)
-        self.rows_lay.setContentsMargins(0, 0, 0, 0)
-        self.rows_lay.setSpacing(2)
-        self.rows_scroll = QScrollArea()
-        self.rows_scroll.setWidgetResizable(True)
-        self.rows_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.rows_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.rows_scroll.setWidget(self.rows_box)
-        self._rows: list[_FolderRow] = []
-        folder_area = QWidget()
-        folder_area.setStyleSheet(FOLDER_QSS)
-        fa = QVBoxLayout(folder_area)
-        fa.setContentsMargins(0, 0, 0, 0)
-        fa.setSpacing(4)
-        fa.addLayout(head)
-        fa.addWidget(self.rows_scroll)
-        sep = QFrame()
-        sep.setFixedHeight(1)
-        sep.setStyleSheet("background:#2a2b31;")
-        self.lbl_count = QLabel("")
-        self.lbl_count.setObjectName("muted")
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 4, 10, 8)
-        lay.setSpacing(8)
-        lay.addWidget(folder_area)
-        lay.addWidget(sep)
-        lay.addWidget(self.search)
-        lay.addLayout(chips)
-        lay.addWidget(self.list, 1)
-        lay.addWidget(self.lbl_count)
+        self.body.addLayout(top)
+        self.body.addWidget(self.strip)
+        self.body.addWidget(self.list, 1)
         # 새로 고침 버튼 대신: 폴더 안 파일이 바뀌면(맨 위 단계) 잠시 뒤 다시 훑고, 앱으로 돌아올 때도 다시 훑는다
         self._last_scan = 0.0
         self._watcher = QFileSystemWatcher(self)
@@ -486,87 +372,23 @@ class LibraryPanel(QWidget):
         self._rescan_timer.setSingleShot(True)
         self._rescan_timer.setInterval(1500)
         self._rescan_timer.timeout.connect(self.rescan)
-        self._refresh_folders()
+        self._apply_filter()
         self.rescan()
 
-    # ------------------------------------------------------------------
+    # ------------------------------------------------------------------ 폴더
     @property
     def folders(self) -> list[str]:
         return list(self._folders)
 
     def set_extra_folders(self, extra: list[str]) -> None:
         self._extra = list(extra)
-        self._refresh_folders()
         self.rescan()
 
-    def set_filter(self, key: str) -> None:
-        self._filter = key
-        if key in self.chips:
-            self.chips[key].setChecked(True)
-        self._apply_filter()
+    def is_library_folder(self, root: str) -> bool:
+        return root in self._folders
 
-    def _refresh_folders(self) -> None:
-        """'내 폴더' 줄들을 다시 만든다 (모든 폴더 보기 · 넣은 폴더들 · 저장 폴더)."""
-        counts: dict[str, int] = {}
-        for e in self._entries:
-            counts[e.root] = counts.get(e.root, 0) + 1
-        if self._folder_filter and self._folder_filter not in self._folders and self._folder_filter not in self._extra:
-            self._folder_filter = ""
-        while self.rows_lay.count():
-            it = self.rows_lay.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
-        self._rows = []
-
-        def add(row: _FolderRow) -> None:
-            row.clicked.connect(self._select_folder)
-            row.set_selected(row.root == self._folder_filter)
-            self.rows_lay.addWidget(row)
-            self._rows.append(row)
-
-        def cnt(root: str) -> str:
-            return f" · {counts[root]}개" if root in counts else ""
-
-        total = len(self._entries)
-        add(_FolderRow("", "모든 폴더 보기", f"영상·음악 {total}개" if self._entries else "폴더의 영상·음악을 모두 보기",
-                       "grid", "아래 목록에 모든 폴더의 영상·음악을 함께 보여 줍니다", []))
-        for f in self._folders:
-            add(_FolderRow(
-                f, f"{Path(f).name or f}{cnt(f)}", short_path(f), "folder",
-                f"{f}\n누르면 이 폴더의 영상만 아래에 보여요 (하위 폴더 포함)",
-                [("열기", f"{FILE_MANAGER}에서 이 폴더 열기", lambda _c=False, r=f: self._open_dir(r), False),
-                 ("빼기", "라이브러리 목록에서 이 폴더 빼기 (컴퓨터의 파일은 지우지 않아요)",
-                  lambda _c=False, r=f: self.remove_folder(r), True)]))
-        if not self._folders:
-            hint = QLabel("＋ 폴더 추가로 수업 자료 폴더를 넣으면 그 안의 영상·음악이 여기 정리돼요")
-            hint.setWordWrap(True)
-            hint.setStyleSheet("color:#8b8e99; font-size:12px; padding:4px 8px;")
-            self.rows_lay.addWidget(hint)
-        for d in dict.fromkeys(self._extra):
-            if d in self._folders:
-                continue
-            add(_FolderRow(
-                d, f"저장 폴더{cnt(d)}", "미리 받기·녹화·녹음 · " + short_path(d), "download",
-                f"{d}\n미리 받기·녹화·녹음한 파일이 저장되는 곳 · 누르면 저장한 것만 아래에 보여요",
-                [("열기", f"{FILE_MANAGER}에서 저장 폴더 열기", lambda _c=False: self.open_saved_requested.emit(), False),
-                 ("바꾸기", "미리 받기·녹화·녹음을 저장할 폴더 바꾸기", lambda _c=False: self.change_saved_requested.emit(),
-                  False)], save=True))
-        self.rows_lay.addStretch(1)
-        n = len(self._folders)
-        self.fold_btn.setText(f"{'▾' if self._folders_open else '▸'}  내 폴더  {n}")
-        self.rows_scroll.setVisible(self._folders_open)
-        rows_h = sum(r.sizeHint().height() + 2 for r in self._rows) + (40 if not self._folders else 0)
-        self.rows_scroll.setFixedHeight(min(rows_h + 4, 250))
-
-    def _toggle_folders(self) -> None:
-        self._folders_open = not self._folders_open
-        self._refresh_folders()
-
-    def _select_folder(self, root: str) -> None:
-        self._folder_filter = root
-        for r in self._rows:
-            r.set_selected(r.root == root)
-        self._apply_filter()
+    def _root_name(self, root: str) -> str:
+        return (Path(root).name or root) if root in self._folders else SAVED_NAME
 
     @staticmethod
     def _open_dir(path: str) -> None:
@@ -575,26 +397,25 @@ class LibraryPanel(QWidget):
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def add_folder_dialog(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "라이브러리에 보여 줄 폴더 고르기 (파일은 옮기지 않아요)")
+        d = QFileDialog.getExistingDirectory(self, "내 영상에 보여 줄 폴더 고르기 (파일은 옮기지 않아요)")
         if d:
             self.add_folder(d)
 
     def add_folder(self, folder: str) -> None:
         if folder and folder not in self._folders:
             self._folders.append(folder)
-            self._refresh_folders()
             self.folders_changed.emit(self.folders)
             self.rescan()
 
     def remove_folder(self, folder: str, confirm: bool = True) -> None:
-        """라이브러리에서 폴더를 뺀다 (파일은 그대로)."""
+        """목록에서 폴더를 뺀다 (파일은 그대로)."""
         if folder not in self._folders:
             return
         if confirm:
             from PySide6.QtWidgets import QMessageBox
             n = sum(1 for e in self._entries if e.root == folder)
             r = QMessageBox.question(self, "폴더 빼기",
-                                     f"‘{Path(folder).name or folder}’ 폴더를 라이브러리 목록에서 뺄까요?\n"
+                                     f"‘{Path(folder).name or folder}’ 폴더를 내 영상에서 뺄까요?\n"
                                      f"(목록에서 {n}개가 사라집니다. 컴퓨터의 파일은 지우지 않습니다)")
             if r != QMessageBox.StandardButton.Yes:
                 return
@@ -602,7 +423,7 @@ class LibraryPanel(QWidget):
         self._collapsed.discard(folder)
         if self._folder_filter == folder:
             self._folder_filter = ""
-        self._refresh_folders()
+        self._apply_filter()
         self.folders_changed.emit(self.folders)
         self.rescan()
 
@@ -613,16 +434,66 @@ class LibraryPanel(QWidget):
             self._collapsed.add(root)
         self._apply_filter()
 
-    def header_root(self, item: QListWidgetItem | None) -> str | None:
-        """폴더 제목 줄이면 그 폴더 경로."""
-        if item is None:
-            return None
-        v = item.data(self.HEADER_ROLE)
-        return str(v) if v else None
+    def folder_menu(self, root: str) -> QMenu:
+        """폴더 제목 줄의 ⋯ (오른쪽 클릭도 같음)."""
+        m = QMenu(self)
+        m.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        saved = root not in self._folders
+        m.addAction("펼치기" if root in self._collapsed else "접기", lambda: self.toggle_collapsed(root))
+        if self._folder_filter == root:
+            m.addAction("모든 폴더 보기", lambda: self.select_folder(""))
+        else:
+            m.addAction("이 폴더만 보기", lambda: self.select_folder(root))
+        m.addSeparator()
+        m.addAction("썸네일로 크게 보기 (통영상 탐색기)", lambda: self.explorer_requested.emit(root))
+        m.addAction(f"{FILE_MANAGER}에서 열기",
+                    self.open_saved_requested.emit if saved else lambda: self._open_dir(root))
+        m.addSeparator()
+        if saved:
+            m.addAction("저장 폴더 바꾸기…", self.change_saved_requested.emit)
+        else:
+            m.addAction("내 영상에서 빼기… (파일은 그대로)", lambda: self.remove_folder(root))
+        return m
 
-    def is_library_folder(self, root: str) -> bool:
-        return root in self._folders
+    # ------------------------------------------------------------------ 골라 보기
+    def set_filter(self, key: str) -> None:
+        self._filter = key if key in dict(self.FILTERS) else "all"
+        self._apply_filter()
 
+    def select_folder(self, root: str) -> None:
+        self._folder_filter = root
+        self._collapsed.discard(root)
+        self._apply_filter()
+
+    def clear_filters(self) -> None:
+        self._filter, self._folder_filter = "all", ""
+        self._apply_filter()
+
+    def filter_menu(self) -> QMenu:
+        m = QMenu(self)
+        m.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        g = QActionGroup(m)
+        for key, label in self.FILTERS:
+            a = m.addAction(label, lambda k=key: self.set_filter(k))
+            a.setCheckable(True)
+            a.setChecked(key == self._filter)
+            g.addAction(a)
+        roots = self._roots()
+        if len(roots) > 1:
+            m.addSeparator()
+            g2 = QActionGroup(m)
+            for root, label in [("", "모든 폴더")] + [(r, f"‘{self._root_name(r)}’만") for r in roots]:
+                a = m.addAction(label.replace("&", "&&"), lambda r=root: self.select_folder(r))
+                a.setCheckable(True)
+                a.setChecked(root == self._folder_filter)
+                g2.addAction(a)
+        return m
+
+    def _show_filter_menu(self) -> None:
+        w = self.search
+        self.filter_menu().popup(w.mapToGlobal(QPoint(w.width() - 30, w.height() + 4)))
+
+    # ------------------------------------------------------------------ 훑기
     def maybe_rescan(self, min_gap: float = 20.0) -> None:
         """앱으로 돌아왔을 때 등: 마지막으로 훑은 지 min_gap 초가 지났으면 다시 훑는다."""
         if time.monotonic() - self._last_scan >= min_gap:
@@ -641,199 +512,245 @@ class LibraryPanel(QWidget):
         saved = [d for d in dict.fromkeys(self._extra) if d not in folders]
         self._last_scan = time.monotonic()
         self._watch(folders + saved)
-        self.lbl_count.setText("훑는 중...")
 
         def work() -> None:
-            self._notifier.done.emit(scan_folders(folders, saved_folders=saved))
+            entries = scan_folders(folders, saved_folders=saved)
+            meta = {}
+            for e in entries:                  # 캐시 파일 읽기도 여기서 (목록이 길면 화면이 멈칫하던 원인)
+                c = self.thumbs.get(e.path)
+                if c:
+                    meta[e.path] = c
+            self._notifier.done.emit(entries, meta)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_scanned(self, entries: object) -> None:
+    def _on_scanned(self, entries: object, meta: object) -> None:
+        same = self._scanned and entries == self._entries
+        self._scanned = True
         self._entries = list(entries)  # type: ignore[arg-type]
-        for e in self._entries:
-            c = self._thumbs.get(e.path)
-            if c:
-                self._sph[e.path] = c[2]
-        self._refresh_folders()
+        self._by_path = {e.path: e for e in self._entries}
+        for path, m in dict(meta).items():  # type: ignore[arg-type]
+            if self._meta.get(path) != m:
+                self._meta[path] = m
+                self._pix.pop(path, None)
+        if self._folder_filter and self._folder_filter not in self._roots():
+            self._folder_filter = ""
+        if same:                               # 바뀐 것이 없으면 목록을 다시 채우지 않는다
+            self._make_missing()
+            return
         self._apply_filter()
 
-    def _is_saved(self, e: Entry) -> bool:
-        return is_downloaded_name(e.name)
+    # ------------------------------------------------------------------ 목록
+    def _roots(self) -> list[str]:
+        """묶음 순서: 넣은 폴더 순서대로, 저장 폴더는 마지막."""
+        return list(self._folders) + [d for d in dict.fromkeys(self._extra) if d not in self._folders]
 
     def _passes(self, e: Entry) -> bool:
         if self._folder_filter and e.root != self._folder_filter:
             return False
         f = self._filter
         if f == "360":
-            return self._sph.get(e.path, False)
+            m = self._meta.get(e.path)
+            return bool(m and m[2])
         if f == "saved":
-            return self._is_saved(e)
+            return is_downloaded_name(e.name)
         if f == "rec":
             return any(t in e.name for t in REC_TAGS)
         return True
 
-    def _apply_filter(self, _text: str | None = None) -> None:
+    def _apply_filter(self) -> None:
         tokens = [t for t in self.search.text().lower().split() if t]
-        self.list.clear()
-        self._items.clear()
-        shown = 0
-        pending: list[str] = []
-        matched = [e for e in self._entries
-                   if all(t in (e.name + " " + e.folder).lower() for t in tokens) and self._passes(e)]
-        # 폴더별로 묶는다: 라이브러리 폴더 순서대로, 저장 폴더(미리 받기·녹화)는 마지막
-        order = {f: i for i, f in enumerate(self._folders)}
+        picking = bool(tokens) or self._filter != "all"
         groups: dict[str, list[Entry]] = {}
-        for e in matched:
-            groups.setdefault(e.root, []).append(e)
-        roots = sorted(groups, key=lambda r: order.get(r, len(order)))
-        use_headers = len(roots) > 1 or (roots and not self._folder_filter and len(self._folders) > 1)
-        for root in roots:
-            if use_headers:
-                self._add_header(root, len(groups[root]))
-                if root in self._collapsed:
-                    shown += len(groups[root])
+        for e in self._entries:
+            if self._passes(e) and (not tokens or all(t in f"{e.name} {e.folder}".lower() for t in tokens)):
+                groups.setdefault(e.root, []).append(e)
+        sel = self.list.currentItem()
+        keep = str(sel.data(Qt.ItemDataRole.UserRole) or "") if sel else ""
+        self._items.clear()
+
+        def fill() -> None:
+            for root in self._roots():
+                es = groups.get(root, [])
+                saved = root not in self._folders
+                if self._folder_filter and root != self._folder_filter:
                     continue
-            for e in groups[root]:
-                pending_e = self._add_entry_item(e)
-                if pending_e:
-                    pending.append(e.path)
-                shown += 1
-        total = len(self._entries)
-        self.lbl_count.setText(f"{shown}개 표시 / 전체 {total}개" if shown != total else f"{total}개")
-        if pending:
-            self._start_thumbs(pending[:300])
+                if not es and (picking or saved):
+                    continue                   # 빈 폴더도 제목은 보인다 (그래야 뺄 수 있다)
+                fold = root in self._collapsed
+                self.list.add_row(Row(
+                    self._root_name(root), head=True, folded=fold, count=str(len(es)), payload=root,
+                    actions=(Action("explorer", "grid", "이 폴더를 썸네일로 크게 보기 (통영상 탐색기 ⌘E)"),
+                             Action("more", "more", "이 폴더만 보기 · 폴더 열기 · " + ("저장 폴더 바꾸기" if saved else "빼기")))),
+                    tip=root + ("\n받기·녹화·녹음한 파일이 저장되는 폴더" if saved else "") + "\n누르면 접기·펼치기")
+                if fold:
+                    continue
+                for e in es:
+                    self._items[e.path] = self.list.add_row(self._row(e), e.path, e.path)
 
-    def _add_header(self, root: str, n: int) -> None:
-        saved = root not in self._folders
-        name = "저장 폴더 (미리 받기·녹화·녹음)" if saved else (Path(root).name or root)
-        arrow = "▸" if root in self._collapsed else "▾"
-        item = QListWidgetItem(f"{arrow}  {name}   ·  {n}개")
-        item.setData(self.HEADER_ROLE, root)
-        item.setToolTip(root + ("" if saved else "\n클릭: 접기/펼치기 · 오른쪽 클릭: 라이브러리에서 빼기"))
-        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        f = QFont()
-        f.setBold(True)
-        item.setFont(f)
-        item.setForeground(QColor("#fbbf24"))
-        item.setBackground(QColor("#1f2026"))
-        item.setSizeHint(QSize(0, 30))
-        self.list.addItem(item)
-
-    def _add_entry_item(self, e: Entry) -> bool:
-        """파일 한 줄을 넣는다. 썸네일을 새로 만들어야 하면 True."""
-        item = QListWidgetItem()
-        item.setToolTip(e.path)
-        item.setData(Qt.ItemDataRole.UserRole, e.path)
-        item.setSizeHint(QSize(0, THUMB_H + 14))
-        cached = self._thumbs.get(e.path)
-        if cached:
-            self._apply_thumb(item, e, *cached)
+        self.list.refill(fill)
+        if keep in self._items:
+            self.list.setCurrentItem(self._items[keep])
+        self._update_strip(sum(len(v) for v in groups.values()))
+        if tokens:
+            self.list.set_empty(f"‘{self.search.text().strip()}’에 맞는 영상이 없습니다.")
+        elif self._filter != "all":
+            self.list.set_empty("여기에 맞는 영상이 아직 없습니다.")
+        elif not self._scanned:
+            self.list.set_empty("영상을 찾는 중입니다…")
         else:
-            self._apply_thumb(item, e, "", 0.0, False)
-        self.list.addItem(item)
-        self._items[e.path] = item
-        return not cached
+            self.list.set_empty("아직 영상이 없습니다.\n\n‘폴더 추가’로 수업 자료 폴더를 넣으면 그 안의 영상·음악이 "
+                                "여기에 정리됩니다. 파일을 옮기거나 복사하지 않습니다.")
+        self._make_missing()
 
-    def _apply_thumb(self, item: QListWidgetItem, e: Entry, jpg: str, dur: float, sph: bool) -> None:
+    def _update_strip(self, n: int) -> None:
+        parts = []
+        if self._folder_filter:
+            parts.append(f"‘{self._root_name(self._folder_filter)}’")
+        if self._filter != "all":
+            parts.append(dict(self.FILTERS)[self._filter].removesuffix("만"))
+        self.strip.setVisible(bool(parts))
+        self.strip_text.setText(f"{' · '.join(parts)}만 보는 중 ({n}개)" if parts else "")
+        self.a_filter.setIcon(QIcon(icons.pixmap("filter", "#fbbf24" if parts else "#9a9daa", 16)))
+
+    def _row(self, e: Entry) -> Row:
         audio = Path(e.name).suffix.lower() in AUDIO_EXTENSIONS
-        item.setIcon(QIcon(badge_pixmap(jpg, dur, sph, audio)))
-        kind = "소리" if audio else ("360° 영상" if sph else "")
+        m = self._meta.get(e.path)
         playing = e.path == self._now_playing
-        meta = " · ".join(x for x in ("▶ 재생 중" if playing else "", kind, e.folder, _human_size(e.size)) if x)
-        item.setText(f"{Path(e.name).stem}\n{meta}")
-        f = item.font()
-        f.setBold(playing)
-        item.setFont(f)
-        item.setData(PLAY_ROLE, LIBRARY_COLOR if playing else None)
-        if playing:
-            item.setForeground(QColor("#93c5fd"))
-        else:
-            from PySide6.QtGui import QBrush
-            item.setForeground(QBrush())
+        kind = "소리" if audio else ("360° 영상" if m and m[2] else "")
+        folder = e.folder
+        if e.root not in self._folders:        # 저장 폴더: 폴더 이름 대신 어떻게 생긴 파일인지
+            folder = "녹화·녹음" if any(t in e.name for t in REC_TAGS) else "받은 영상"
+        on = path_key(e.path) in self._listed
+        where = f"‘{self._list_name}’" if self._list_name else "재생목록"
+        act = Action("add", "check", f"{where}에 담겨 있음 · 누르면 뺍니다", "#fbbf24") if on \
+            else Action("add", "plus", f"{where}에 담기")
+        return Row(clean_title(e.name), " · ".join(x for x in ("재생 중" if playing else "", kind, folder,
+                                                             _human_size(e.size)) if x),
+                   thumb=lambda p=e.path: self._pixmap(p), actions=(act,), payload=e.path,
+                   playing=LIBRARY_COLOR if playing else "")
 
-    def _start_thumbs(self, paths: list[str]) -> None:
+    def _pixmap(self, path: str) -> QPixmap:
+        """썸네일은 보이는 줄만 그때그때 그린다 (목록이 길어도 가볍게)."""
+        pm = self._pix.get(path)
+        if pm is None:
+            jpg, dur, sph = self._meta.get(path, ("", 0.0, False))
+            pm = badge_pixmap(jpg, dur, sph, Path(path).suffix.lower() in AUDIO_EXTENSIONS)
+            self._pix[path] = pm
+            while len(self._pix) > 400:
+                self._pix.popitem(last=False)
+        else:
+            self._pix.move_to_end(path)
+        return pm
+
+    def _refresh_row(self, path: str) -> None:
+        item, e = self._items.get(path), self._by_path.get(path)
+        if item is not None and e is not None:
+            self.list.set_row(item, self._row(e))
+
+    def _make_missing(self) -> None:
+        """썸네일·길이가 아직 없는 것을 뒤에서 만든다."""
+        todo = [p for p in self._items if p not in self._meta][:300]
         self._thumb_gen += 1
+        if not todo:
+            return
         gen = self._thumb_gen
 
         def work() -> None:
-            for p in paths:
+            for p in todo:
                 if gen != self._thumb_gen:
                     return
-                r = self._thumbs.make(p)
+                r = self.thumbs.make(p)
                 if r:
                     self._notifier.thumb.emit(p, r[0], r[1], r[2])
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_thumb(self, path: str, jpg: str, dur: float, sph: bool) -> None:
-        self._sph[path] = sph
-        item = self._items.get(path)
-        if item is None:
-            return
-        e = next((x for x in self._entries if x.path == path), None)
-        if e:
-            self._apply_thumb(item, e, jpg, dur, sph)
+        self._meta[path] = (jpg, dur, sph)
+        self._pix.pop(path, None)
+        self._refresh_row(path)
 
-    def _on_clicked(self, item: QListWidgetItem) -> None:
-        root = self.header_root(item)
-        if root is not None:
-            # 클릭 처리 도중에 목록을 비우고 다시 채우면 Qt 가 지워진 항목을 건드려 죽을 수 있어 한 박자 늦춘다
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(0, lambda r=root: self.toggle_collapsed(r))
+    # ------------------------------------------------------------------ 누르기
+    def _on_action(self, key: str, i: int, payload: object) -> None:
+        if key == "add":
+            self.playlist_toggle_requested.emit(str(payload))
+        elif key == "explorer":
+            self.explorer_requested.emit(str(payload))
+        elif key == "more":
+            r = self.list.visualItemRect(self.list.item(i)) if i < self.list.count() else self.list.rect()
+            self.folder_menu(str(payload)).popup(self.list.viewport().mapToGlobal(QPoint(r.right() - 200, r.bottom())))
 
     def _on_activated(self, item: QListWidgetItem) -> None:
         path = item.data(Qt.ItemDataRole.UserRole)
         if path:
             self.play_requested.emit(str(path))
 
+    def header_root(self, item: QListWidgetItem | None) -> str | None:
+        """폴더 제목 줄이면 그 폴더 경로."""
+        row = self.list.row_at(self.list.row(item)) if item is not None else None
+        return str(row.payload) if row and row.head else None
+
+    # ------------------------------------------------------------------ 다른 창과 맞추기
+    def set_playlist(self, name: str, targets: list[str]) -> None:
+        """고른 재생목록에 담긴 파일에 ✓ 표시, 아래 단추에 목록 이름과 개수."""
+        new = {path_key(t) for t in targets if not t.startswith(("http://", "https://"))}
+        changed = new ^ self._listed
+        renamed = name != self._list_name
+        self._listed, self._list_name = new, name
+        if self.btn_next:
+            self.btn_next.set_texts(note=f"{name} {len(targets)}개" if name else "")
+        if changed or renamed:
+            for path in self._items:
+                if renamed or path_key(path) in changed:
+                    self._refresh_row(path)
+
     def set_now_playing(self, path: str) -> None:
-        """라이브러리에서 재생 중인 파일 표시 (출처가 라이브러리가 아니면 "")."""
+        """여기서 재생 중인 파일 표시 (출처가 내 영상이 아니면 "")."""
         old, self._now_playing = self._now_playing, path
-        for p in {old, path}:
-            item = self._items.get(p)
-            e = next((x for x in self._entries if x.path == p), None) if item else None
-            if item and e:
-                c = self._thumbs.get(p)
-                self._apply_thumb(item, e, *(c or ("", 0.0, self._sph.get(p, False))))
+        if old != path:
+            self._refresh_row(old)
+            self._refresh_row(path)
 
     def folder_label(self, path: str) -> str:
-        """파일이 속한 라이브러리 폴더 이름 (저장 폴더면 '저장 폴더')."""
-        e = next((x for x in self._entries if x.path == path), None)
+        """파일이 속한 폴더 이름 (저장 폴더면 '받은 영상·녹화')."""
+        e = self._by_path.get(path)
         root = e.root if e else str(Path(path).parent)
         if root in self._extra and root not in self._folders:
-            return "저장 폴더"
+            return SAVED_NAME
         return Path(root).name or root
 
     def reveal(self, path: str) -> None:
         """그 파일의 줄이 보이게: 폴더가 접혀 있으면 펴고, 걸러져 안 보이면 거르기를 풀고 스크롤."""
-        e = next((x for x in self._entries if x.path == path), None)
+        e = self._by_path.get(path)
         if e is None:
             return
-        changed = False
-        if e.root in self._collapsed:
-            self._collapsed.discard(e.root)
-            changed = True
         if path not in self._items:
+            self._collapsed.discard(e.root)
             self.search.blockSignals(True)
             self.search.clear()
             self.search.blockSignals(False)
-            self._filter = "all"
-            self.chips["all"].setChecked(True)
-            self._folder_filter = ""
-            self._refresh_folders()
-            changed = True
-        if changed:
+            self._filter, self._folder_filter = "all", ""
             self._apply_filter()
         item = self._items.get(path)
         if item:
             self.list.setCurrentItem(item)
             self.list.scrollToItem(item, QListWidget.ScrollHint.PositionAtCenter)
 
+    def reveal_saved(self) -> None:
+        """저장 폴더 묶음(받은 영상·녹화)이 맨 위에 오게."""
+        for i in range(self.list.count()):
+            row = self.list.row_at(i)
+            if row and row.head and row.payload not in self._folders:
+                if row.folded:
+                    self.toggle_collapsed(str(row.payload))
+                self.list.scrollToItem(self.list.item(i), QListWidget.ScrollHint.PositionAtTop)
+                return
+
     def neighbor(self, path: str, delta: int) -> str | None:
-        """라이브러리에서 이전·다음 파일 (지금 보이는 목록 순서, 접힌 폴더·제목 줄은 건너뜀)."""
-        order = [str(self.list.item(i).data(Qt.ItemDataRole.UserRole)) for i in range(self.list.count())
-                 if self.list.item(i).data(Qt.ItemDataRole.UserRole)]
-        if path not in order:                       # 검색·칩으로 안 보이면 전체 순서에서
+        """이전·다음 파일 (지금 보이는 목록 순서, 접힌 폴더·제목 줄은 건너뜀)."""
+        order = list(self._items)
+        if path not in order:                       # 찾기·골라 보기로 안 보이면 전체 순서에서
             order = [e.path for e in self._entries]
         if path not in order:
             return None

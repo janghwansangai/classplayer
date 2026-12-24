@@ -347,7 +347,7 @@ class AutoDownloader(QObject):
             return
         st = self.store
         if not st.enabled:
-            self._set_status("꺼짐 — 켜면 받을 목록을 차례로 받습니다")
+            self._set_status("꺼짐 — 켜면 기다리는 영상을 차례로 받습니다")
             return
         nxt = st.next_waiting()
         if nxt is None:
@@ -394,12 +394,13 @@ class AutoDownloader(QObject):
         if path:
             item.status, item.path, item.error = "done", path, ""
         elif self._closing or (err == "취소됨" and not self.store.enabled):
-            item.status, item.error = "wait", ""         # 앱을 끄거나 자동 받기를 껐을 때: 다음에 이어서
+            item.status, item.error = "wait", ""         # 앱을 끄거나 차례대로 받기를 껐을 때: 다음에 이어서
             item.attempts = max(0, item.attempts - 1)
         elif item.attempts < MAX_ATTEMPTS and err != "취소됨":
             item.status = "wait"                     # 다른 영상을 먼저 받고 나중에 다시
-            self.store.items.remove(item)
-            self.store.items.append(item)
+            if item in self.store.items:
+                self.store.items.remove(item)
+                self.store.items.append(item)
         else:
             item.status, item.error = "failed", err or "받지 못했습니다"
         self.store.touch()
@@ -463,7 +464,7 @@ class AutoDownloader(QObject):
                 # 좋아요는 최신이 위, 재생목록은 순서대로 → 받을 목록에는 화면 순서 그대로 담는다
                 n = self.store.add_many(new, source=src.name, playlist=src.playlist)
                 if n:
-                    self._set_status(f"새 영상 {n}개를 받을 목록에 담았습니다 — {src.name}")
+                    self._set_status(f"새 영상 {n}개를 담았습니다 — {src.name}")
         self.store.touch()
         self.source_fetched.emit(src, title, entries, err)
         if not self.busy():

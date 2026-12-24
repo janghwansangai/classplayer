@@ -15,9 +15,9 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer, Q
 from PySide6.QtGui import (QAction, QActionGroup, QCloseEvent, QColor, QDesktopServices, QDragEnterEvent, QDropEvent,
                            QIcon, QKeySequence, QPainter, QPen, QPixmap, QSurfaceFormat)
 from PySide6.QtWidgets import (QAbstractSpinBox, QButtonGroup, QFrame, QApplication, QCheckBox, QComboBox, QDialog,
-                               QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
-                               QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QTextEdit, QToolBar, QToolButton,
+                               QDockWidget, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QMainWindow, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton,
+                               QRadioButton, QStackedWidget, QTextEdit, QToolBar, QToolButton,
                                QVBoxLayout, QWidget)
 
 from classplayer import __version__, bootstrap, ipc
@@ -27,7 +27,7 @@ from classplayer.record import LocalRecordJob, LocalRecordRequest, make_url_reco
 from classplayer.ui import icons
 from classplayer.library.autodownload import (LIKED_URL, WATCH_LATER_URL, AutoDownloader, AutoDownloadStore, Source,
                                               is_playlist_url, playlist_url)
-from classplayer.ui.autodownload_panel import AutoDownloadPanel, LikedDialog
+from classplayer.ui.get_panel import GetPanel, GetSettingsDialog, LikedDialog, settings_summary
 from classplayer.ui.edge_panel import EDGES, EdgePanel
 from classplayer.ui.legal import DOWNLOAD_SITE, NOTICE_VERSION, AboutDialog, LicenseDialog, NoticeDialog
 from classplayer.ui.music_view import MusicView
@@ -36,16 +36,20 @@ from classplayer.ui.playlist_panel import PlaylistPanel
 from classplayer.library.playlist import PlaylistStore
 from classplayer.vr.stitch import StitchParams, auto_align, grab_frames, identify_camera
 from classplayer.updater import RELEASES_PAGE, Updater, can_self_install, is_newer
-from classplayer.library.library import LibraryPanel
+from classplayer.library.library import LibraryPanel, path_key
 from classplayer.player.controls import ControlBar
 from classplayer.player.cloud_stream import can_fetch_whole_fast, cloud_plan, fetch_whole_fast
-from classplayer.player.mpv_widget import MpvWidget
+from classplayer.player.mpv_widget import MpvWidget, playback_too_slow
+from classplayer.player.quality import QUALITY_NAMES, auto_height, blend_rate, lower_height
+from classplayer.player.vsync import swap_interval
 from classplayer.player.thumbnails import ThumbnailProvider
 from classplayer.player.controls import fmt_time
 from classplayer.settings import Settings
-from classplayer.ui.theme import AMBER, QSS, apply_palette
+from classplayer.ui.side import RailButton
+from classplayer.ui.theme import QSS, apply_palette
+from classplayer.ui.thumbs import ThumbService
 from classplayer.youtube.common import is_url, is_youtube_url, start_seconds, youtube_video_id
-from classplayer.youtube.download import PRESETS, DownloadJob, DownloadRequest
+from classplayer.youtube.download import DownloadJob, DownloadRequest
 from classplayer.youtube.probe import probe_spherical
 from classplayer.youtube.search import YouTubeSearcher, fmt_views
 from classplayer.youtube.sponsorblock import SponsorSkipper
@@ -59,8 +63,9 @@ F      전체화면 (Esc 해제)  더블클릭 전체화면
 360도 모드: 드래그로 둘러보기, 휠/핀치로 확대
 S      자막 전환            A     오디오 트랙 전환
 [ / ]  재생 속도            , / . 한 프레임 이동
-⌘L     링크 입력창          ⌘F    라이브러리 검색
-⌘O     파일 열기            ⌘D    다운로드
+⌘L     링크 입력창          ⌘⇧F   내 영상 찾기
+⌘O     파일 열기            ⌘D    유튜브 영상 받기
+⌘1/2/3 받기 / 내 영상 / 재생목록 창 펼치기·접기
 ⌘E     통영상 탐색기 (폴더를 썸네일로, Space 크게 보기)
 ⌘R     녹화·녹음            I / O 녹화 구간 시작 / 끝을 지금 위치로
 ⌘B     소리만 재생            N / P 재생목록 다음 / 이전 영상
@@ -68,77 +73,12 @@ S      자막 전환            A     오디오 트랙 전환
 """
 
 
-# ====================================================================== 다운로드 UI
-class DownloadDialog(QDialog):
-    def __init__(self, url: str, settings: Settings, parent=None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("유튜브 영상 다운로드")
-        self.setMinimumWidth(560)
-        self.settings = settings
-
-        self.url = QLineEdit(url)
-        self.url.setPlaceholderText("https://www.youtube.com/watch?v=...")
-        self.preset = QComboBox()
-        for p in PRESETS:
-            self.preset.addItem(p.label, p.key)
-        idx = self.preset.findData(settings.download_preset)
-        self.preset.setCurrentIndex(max(0, idx))
-        self.subs = QCheckBox("자막 함께 저장 (한국어, 영어, 자동 생성 포함)")
-        self.subs.setChecked(settings.download_subtitles)
-        self.sponsor = QCheckBox("협찬/자체 홍보 구간 잘라내기 (SponsorBlock)")
-        self.sponsor.setChecked(settings.download_remove_sponsors)
-        self.playlist = QCheckBox("재생목록 링크면 전체 받기")
-        self.folder = QLineEdit(settings.download_dir)
-        browse = QPushButton("찾아보기…")
-        browse.clicked.connect(self._browse)
-        fl = QHBoxLayout()
-        fl.addWidget(self.folder, 1)
-        fl.addWidget(browse)
-
-        form = QFormLayout()
-        form.addRow("링크", self.url)
-        form.addRow("화질/형식", self.preset)
-        form.addRow("", self.subs)
-        form.addRow("", self.sponsor)
-        form.addRow("", self.playlist)
-        form.addRow("저장 폴더", fl)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("다운로드 시작")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("취소")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        lay = QVBoxLayout(self)
-        lay.addLayout(form)
-        lay.addWidget(QLabel("<small>1080p MP4는 어떤 기기에서도 열립니다. 360도 영상이나 4K 이상이 필요하면 '최고 화질'을 고르세요.</small>"))
-        lay.addWidget(buttons)
-
-    def _browse(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "저장 폴더", self.folder.text())
-        if d:
-            self.folder.setText(d)
-
-    def request(self, ffmpeg: str | None, js_runtime: str | None) -> DownloadRequest:
-        self.settings.download_preset = self.preset.currentData()
-        self.settings.download_subtitles = self.subs.isChecked()
-        self.settings.download_remove_sponsors = self.sponsor.isChecked()
-        self.settings.download_dir = self.folder.text().strip()
-        return DownloadRequest(
-            url=self.url.text().strip(), out_dir=self.folder.text().strip(), preset=self.preset.currentData(),
-            subtitles=self.subs.isChecked(), remove_sponsors=self.sponsor.isChecked(),
-            playlist=self.playlist.isChecked(), ffmpeg_path=ffmpeg, js_runtime=js_runtime,
-        )
+# 박자 맞춤이 안 맞았던 그래픽 카드. v0.8.0 부터 박자 재는 방법이 바뀌어(player/vsync.py) 예전 기억은 쓰지 않고 새로 판단한다
+SYNC_BAD_KEY = "play/display_sync_bad2"
+SYNC_STRIKES_KEY = "play/display_sync_strikes"
 
 
-def _dot_icon(color: str) -> QIcon:
-    pm = QPixmap(16, 16)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(color))
-    p.drawEllipse(4, 4, 8, 8)
-    p.end()
-    return QIcon(pm)
+
 
 
 def find_proxy_file(path: str) -> str | None:
@@ -182,197 +122,6 @@ def reveal_in_folder(path: str) -> None:
         pass
     folder = p if p.is_dir() else p.parent
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
-
-
-class ElideLabel(QLabel):
-    """창 폭보다 긴 글은 끝을 '…'로 줄여 보여 주는 라벨 (전체 글은 툴팁). 패널 폭을 밀어내지 않는다."""
-
-    def __init__(self, text: str = "", parent=None) -> None:
-        super().__init__(parent)
-        self._full = ""
-        self.setMinimumWidth(10)
-        from PySide6.QtWidgets import QSizePolicy
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.setText(text)
-
-    def setText(self, text: str) -> None:  # noqa: N802
-        self._full = text or ""
-        self.setToolTip(self._full)
-        self._update()
-
-    def full_text(self) -> str:
-        return self._full
-
-    def resizeEvent(self, e) -> None:  # noqa: N802
-        super().resizeEvent(e)
-        self._update()
-
-    def _update(self) -> None:
-        w = max(10, self.width())
-        super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, w))
-
-
-class DownloadItem(QWidget):
-    play_requested = Signal(str)
-
-    def __init__(self, job: DownloadJob, parent=None) -> None:
-        super().__init__(parent)
-        self.job = job
-        self.title = ElideLabel(getattr(job, "display", "") or job.req.url)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.status = ElideLabel("대기 중")
-        self.status.setObjectName("muted")
-        self.btn = QToolButton()
-        self.btn.setText("취소")
-        self.btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn.clicked.connect(self._on_btn)
-        self.btn_folder = QToolButton()
-        self.btn_folder.setText("폴더")
-        self.btn_folder.setToolTip("저장한 파일을 폴더에서 보기")
-        self.btn_folder.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_folder.clicked.connect(lambda: reveal_in_folder(self._path))
-        self.btn_folder.hide()
-        row = QHBoxLayout()
-        row.addWidget(self.bar, 1)
-        row.addWidget(self.btn)
-        row.addWidget(self.btn_folder)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 4, 6, 4)
-        lay.addWidget(self.title)
-        lay.addLayout(row)
-        lay.addWidget(self.status)
-        self.setStyleSheet("DownloadItem { border-bottom: 1px solid #2a2b31; }")
-        job.title_known.connect(self.title.setText)
-        job.progress.connect(self._on_progress)
-        job.finished.connect(self._on_finished)
-        job.failed.connect(self._on_failed)
-        import time as _t
-        self._t0 = _t.time()
-        self._last_text = ""
-        self.bar.setRange(0, 0)          # 진행률을 모를 때는 움직이는 막대
-        self._timer = QTimer(self)
-        self._timer.setInterval(1000)
-        self._timer.timeout.connect(self._tick)
-        self._timer.start()
-        self.status.setText("시작하는 중…")
-        self._path = ""
-
-    def _tick(self) -> None:
-        import time as _t
-        sec = int(_t.time() - self._t0)
-        kind = "녹음" if "녹음" in (self.title.full_text() or "") else ("녹화" if "녹화" in (self.title.full_text() or "") else "받기")
-        msg = self._last_text if self._last_text and "0%" not in self._last_text else f"{kind} 진행 중"
-        self.status.setText(f"{msg} · {sec // 60}:{sec % 60:02d} 경과")
-
-    def _on_progress(self, frac: float, text: str) -> None:
-        self._last_text = text
-        if frac > 0.001:
-            if self.bar.maximum() == 0:
-                self.bar.setRange(0, 1000)
-            self.bar.setValue(int(frac * 1000))
-        self._tick()
-
-    def _on_finished(self, path: str) -> None:
-        self._timer.stop()
-        self.bar.setRange(0, 1000)
-        self._path = path
-        if path:
-            self.bar.setValue(1000)
-            self.status.setText("완료: " + Path(path).name)
-            self.btn.setText("재생")
-            self.btn_folder.show()
-        else:
-            self.btn.setText("닫기")
-
-    def _on_failed(self, msg: str) -> None:
-        self._timer.stop()
-        self.bar.setRange(0, 1000)
-        self.bar.setValue(0)
-        self.status.setStyleSheet("color: #f87171;")
-        self.status.setText("실패: " + msg)
-
-    def _on_btn(self) -> None:
-        if self.job.is_running():
-            self.job.cancel()
-            self.status.setText("취소하는 중...")
-        elif self._path:
-            self.play_requested.emit(self._path)
-        else:
-            self.setParent(None)
-            self.deleteLater()
-
-
-class DownloadPanel(QWidget):
-    play_requested = Signal(str)
-    job_finished = Signal(str)
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._jobs: list = []
-        self.setObjectName("downloads")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.inner = QWidget()
-        self.inner_lay = QVBoxLayout(self.inner)
-        self.inner_lay.setContentsMargins(0, 0, 0, 0)
-        self.inner_lay.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setWidget(self.inner)
-        self.log = QPlainTextEdit()
-        self.log.setReadOnly(True)
-        self.log.setMaximumBlockCount(500)
-        self.log.setPlaceholderText("아직 기록이 없습니다")
-        self.log.setMaximumHeight(140)
-        self.log.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self.log.setMinimumWidth(10)
-        self.log.setToolTip("유튜브 내려받기 프로그램(yt-dlp)이 남기는 진행 기록입니다.\n"
-                            "오류처럼 보이는 영어 문구가 있어도 위 목록에 '완료'로 나오면 정상입니다.\n"
-                            "문제가 생겼을 때 오류 신고에 이 내용을 붙여 주면 도움이 됩니다.")
-        self.log.hide()      # 평소에는 접어 둔다 (오류처럼 보여 헷갈림)
-        # 기록 상자 제목 줄: 무엇인지 알려 주고 접고 펼 수 있게
-        self.log_toggle = QToolButton()
-        self.log_toggle.setToolTip("유튜브 내려받기 도구(yt-dlp)의 진행 기록을 펼치거나 접습니다. 문제가 있을 때만 보면 됩니다")
-        self.log_toggle.setCheckable(True)
-        self.log_toggle.setAutoRaise(True)
-        self.log_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.log_toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.log_toggle.toggled.connect(self._toggle_log)
-        log_help = QLabel("내려받기 진행 기록 · 문제 있을 때만 보세요")
-        log_help.setObjectName("muted")
-        log_help.setWordWrap(True)
-        head = QHBoxLayout()
-        head.setContentsMargins(8, 4, 8, 0)
-        head.addWidget(self.log_toggle)
-        head.addWidget(log_help, 1)
-        self._toggle_log(False)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(scroll, 1)
-        lay.addLayout(head)
-        lay.addWidget(self.log)
-
-    def _toggle_log(self, on: bool) -> None:
-        self.log.setVisible(on)
-        self.log_toggle.setText(("▾" if on else "▸") + " 작업 기록")
-
-    def add_job(self, job: DownloadJob) -> None:
-        self._jobs.append(job)
-        item = DownloadItem(job)
-        item.play_requested.connect(self.play_requested)
-        job.log.connect(self.log.appendPlainText)
-        job.finished.connect(self.job_finished)
-        self.inner_lay.insertWidget(self.inner_lay.count() - 1, item)
-        job.start()
-
-    def cancel_all(self) -> None:
-        for j in self._jobs:
-            if j.is_running():
-                j.cancel()
-
-    def has_running(self) -> bool:
-        return any(j.is_running() for j in self._jobs)
 
 
 class _ProbeNotifier(QObject):
@@ -517,7 +266,7 @@ class ClipboardBanner(QFrame):
         b_play = QPushButton("바로 재생")
         b_play.setToolTip("복사해 둔 유튜브 링크를 광고 없이 바로 재생합니다")
         b_play.setObjectName("primary")
-        b_dl = QPushButton("다운로드")
+        b_dl = QPushButton("받기")
         b_dl.setToolTip("복사해 둔 링크의 영상을 수업 전에 파일로 받아 둡니다")
         b_close = QToolButton()
         b_close.setText("✕")
@@ -544,12 +293,12 @@ class ClipboardBanner(QFrame):
 
 
 class SearchPanel(QFrame):
-    """링크 입력칸 아래에 뜨는 유튜브 검색 결과. 누르면 재생, 오른쪽 클릭으로 미리 받기·링크 복사."""
+    """링크 입력칸 아래에 뜨는 유튜브 검색 결과. 누르면 재생, 오른쪽 클릭으로 받기·링크 복사."""
 
     play_requested = Signal(str, str)        # url, 제목
     download_requested = Signal(str)
     playlist_add_requested = Signal(str, str)   # url, 제목
-    queue_requested = Signal(list)               # [(url, 제목)] → 자동 받기 목록에 담기
+    queue_requested = Signal(list)               # [(url, 제목)] → 받기 창의 '차례를 기다리는 영상'에 담기
     closed = Signal()
 
     def __init__(self, parent=None) -> None:
@@ -570,7 +319,7 @@ class SearchPanel(QFrame):
         top.addWidget(b_close)
         from PySide6.QtWidgets import QListWidget
         self.list = QListWidget()
-        self.list.setToolTip("누르면 재생 · ↑↓로 고르고 Enter · 오른쪽 클릭: 미리 받기·재생목록에 추가·받을 목록에 담기·링크 복사")
+        self.list.setToolTip("누르면 재생 · ↑↓로 고르고 Enter · 오른쪽 클릭: 파일로 받기·재생목록에 담기·링크 복사")
         self.list.setObjectName("searchlist")
         self.list.setIconSize(QSize(128, 72))
         self.list.setSpacing(2)
@@ -604,7 +353,7 @@ class SearchPanel(QFrame):
         from PySide6.QtWidgets import QListWidgetItem
         self.list.clear()
         self._items.clear()
-        self.head.setText(f"‘{query}’ 유튜브 검색 결과 {len(results)}개 · 누르면 재생, 오른쪽 클릭은 미리 받기"
+        self.head.setText(f"‘{query}’ 유튜브 검색 결과 {len(results)}개 · 누르면 재생, 오른쪽 클릭은 받기"
                           if results else f"‘{query}’ 검색 결과가 없습니다")
         ph = icons.pixmap("play", "#5b5e69", 22)
         for r in results:
@@ -645,10 +394,10 @@ class SearchPanel(QFrame):
         from PySide6.QtWidgets import QMenu
         m = QMenu(self)
         a_play = m.addAction("재생")
-        a_dl = m.addAction("미리 받기 (파일로 저장)…")
+        a_dl = m.addAction("지금 받기 (파일로 저장)")
         a_pl = m.addAction("재생목록에 추가")
-        a_q = m.addAction("받을 목록에 담기 (자동 받기)")
-        a_qall = m.addAction(f"검색 결과 {self.list.count()}개 모두 받을 목록에 담기")
+        a_q = m.addAction("나중에 차례로 받기")
+        a_qall = m.addAction(f"검색 결과 {self.list.count()}개 모두 차례로 받기")
         a_copy = m.addAction("링크 복사")
         a = m.exec(self.list.viewport().mapToGlobal(pos))
         if a is a_play:
@@ -834,7 +583,7 @@ class RecordDialog(QDialog):
         self.accurate.setVisible(is_local_video)
         note = QLabel(("유튜브·드라이브 영상은 해당 부분만 다시 받아서 저장합니다 (인터넷 필요)."
                        if is_link else "원본 파일에서 잘라 저장합니다. 인터넷이 필요 없습니다.")
-                      + f"<br>저장 위치: <b>{out_dir}</b> · 라이브러리 <b>녹화·녹음</b> 목록에 나타납니다.")
+                      + f"<br>저장 위치: <b>{out_dir}</b> · <b>내 영상</b> 창에 나타납니다.")
         note.setWordWrap(True)
         note.setObjectName("muted")
 
@@ -966,17 +715,15 @@ class MainWindow(QMainWindow):
         # --- 플레이어
         self.player = MpvWidget(
             ytdl_path=self.ytdlp, js_runtime=self.js_runtime,
-            stream_max_height=self.settings.stream_max_height,
+            stream_max_height=self._stream_height(),
             vr_hq=self.settings.vr_hq, vr_max_magnification=self.settings.vr_max_magnification,
             hwdec_mode=self.settings.hwdec_mode, display_sync=self.settings.display_sync,
-            sync_bad_renderer=str(self.settings.q.value("play/display_sync_bad", "") or ""),
+            sync_bad_renderer=str(self.settings.q.value(SYNC_BAD_KEY, "") or ""),
+            quality=self.settings.play_quality, quality_memory=self.settings.quality_memory,
         )
         self.player.set_volume(self.settings.volume)
         if self.settings.audio_device and self.settings.audio_device != "auto":
-            try:
-                self.player.mpv["audio-device"] = self.settings.audio_device
-            except Exception:  # noqa: BLE001
-                pass
+            self.player.set_prop("audio-device", self.settings.audio_device)
         self.controls = ControlBar()
         self.controls.set_volume(self.settings.volume)
 
@@ -989,7 +736,7 @@ class MainWindow(QMainWindow):
         brand.setObjectName("brand")
         self.url_edit = QLineEdit()
         self.url_edit.setObjectName("url")
-        self.url_edit.setPlaceholderText("유튜브 링크를 붙여넣거나, 노래·영상 제목을 쓰고 Enter (유튜브 검색)")
+        self.url_edit.setPlaceholderText("유튜브 링크를 붙여넣으면 바로 재생, 제목을 쓰고 Enter 를 누르면 검색")
         self.url_edit.setToolTip("유튜브 링크를 붙여 넣으면 바로 재생 · 제목을 쓰고 Enter 면 유튜브 검색 · 파일 경로도 됩니다 (⌘L)")
         self.url_edit.setClearButtonEnabled(True)
         self.url_edit.addAction(QIcon(icons.pixmap("link", "#8b8e99", 16)), QLineEdit.ActionPosition.LeadingPosition)
@@ -997,26 +744,19 @@ class MainWindow(QMainWindow):
         self.url_edit.textEdited.connect(self._on_url_typed)
 
         def topbtn(text: str, name: str, color: str = "#e7e8ec") -> QPushButton:
-            b = QPushButton(text)
+            b = QPushButton(" " + text)
             b.setIcon(QIcon(icons.pixmap(name, color, 16)))
             b.setIconSize(QSize(16, 16))
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             return b
 
-        btn_paste = topbtn("붙여넣고 재생", "play", "#1b1206")
-        btn_paste.setObjectName("primary")
+        btn_paste = topbtn("붙여넣고 재생", "play")
         btn_paste.setToolTip("복사한 링크를 바로 재생 (⌘V). 입력칸에 쓴 링크가 있으면 그것을 재생")
         btn_paste.clicked.connect(self.play_from_clipboard)
-        btn_dl = topbtn("미리 받기", "download")
-        btn_dl.setToolTip("수업 전에 유튜브 영상을 파일로 받아 두기 (⌘D)")
-        btn_dl.clicked.connect(self.open_download_dialog)
-        btn_open = topbtn("파일", "folder")
+        btn_open = topbtn("파일 열기", "folder")
+        btn_open.setObjectName("outline")
         btn_open.setToolTip("컴퓨터에 있는 영상·음악 파일 열기 (⌘O)")
         btn_open.clicked.connect(self.open_file_dialog)
-        btn_explorer = topbtn("폴더", "explorer")
-        btn_explorer.setToolTip("통영상 탐색기: 지금 영상이 있는 폴더를 썸네일로 보기 · 마우스를 올리면 장면 미리보기 · "
-                                "Space 크게 보기 (⌘E)")
-        btn_explorer.clicked.connect(self.open_explorer)
         self._explorer: ipc.ExplorerLauncher | None = None
         urlrow = QHBoxLayout()
         urlrow.setContentsMargins(12, 6, 12, 6)   # 영상 자리를 넓히려고 위아래를 얇게
@@ -1026,19 +766,23 @@ class MainWindow(QMainWindow):
         urlrow.addSpacing(6)
         urlrow.addWidget(self.url_edit, 1)
         urlrow.addWidget(btn_paste)
-        urlrow.addWidget(btn_dl)
         urlrow.addWidget(btn_open)
-        urlrow.addWidget(btn_explorer)
-        self.url_bar = QWidget()
-        self.url_bar.setObjectName("urlbar")
-        self.url_bar.setLayout(urlrow)
+        urlbox = QWidget()
+        urlbox.setObjectName("urlbar")
+        urlbox.setLayout(urlrow)
+        self.url_bar = QToolBar("링크 줄", self)      # 옆 창까지 창 전체 폭을 쓰게 위쪽 도구 막대에 둔다
+        self.url_bar.setObjectName("topbar")
+        self.url_bar.setMovable(False)
+        self.url_bar.setFloatable(False)
+        self.url_bar.toggleViewAction().setVisible(False)
+        self.url_bar.addWidget(urlbox)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.url_bar)
 
         central = QWidget()
         central.setObjectName("central")
         v = QVBoxLayout(central)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        v.addWidget(self.url_bar)
         self.banner = ClipboardBanner()
         self.banner.play_clicked.connect(self._banner_play)
         self.banner.download_clicked.connect(self._banner_download)
@@ -1098,75 +842,66 @@ class MainWindow(QMainWindow):
         self._central_layout = v
         self.setCentralWidget(central)
 
-        # --- 도크: 라이브러리, 다운로드
+        # --- 옆 창 (시안 A): 받기 → 내 영상 → 재생목록. 한 번에 하나만 펼친다
         self.library = LibraryPanel(self.settings.library_folders, [self.settings.download_dir],
                                     ffmpeg=self.ffmpeg, ffprobe=self.ffprobe)
         self.library.play_requested.connect(self._play_from_library)
         self.library.open_saved_requested.connect(self.open_save_folder)
         self.library.change_saved_requested.connect(self._change_download_dir)
         self.library.folders_changed.connect(lambda f: setattr(self.settings, "library_folders", f))
-        self.dock_library = QDockWidget("라이브러리", self)
-        self.dock_library.setObjectName("dock_library")
-        self.dock_library.setWidget(self.library)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_library)
+        self.library.explorer_requested.connect(self.open_explorer)
+        self.library.playlist_toggle_requested.connect(self._toggle_in_playlist)
+        self.library.next_requested.connect(self.show_playlist)
+        self.library.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.library.list.customContextMenuRequested.connect(self._library_menu)
+        self.row_thumbs = ThumbService(self.library.thumbs, self)
 
-        # --- 재생목록 (라이브러리 옆 탭)
         self.playlists = PlaylistStore(parent=self)
-        self.playlist_panel = PlaylistPanel(self.playlists)
+        self.playlist_panel = PlaylistPanel(self.playlists, self.row_thumbs)
         self.playlist_panel.play_requested.connect(self.play_playlist)
         self.playlist_panel.add_current_requested.connect(self._add_current_to_playlist)
+        self.playlist_panel.reveal_requested.connect(reveal_in_folder)
+        self.playlist_panel.choose_requested.connect(lambda: self.show_side("library"))
         self.playlists.position_changed.connect(lambda _n, _i: self._refresh_playlist_hud())
         self.playlists.position_changed.connect(lambda _n, _i: QTimer.singleShot(0, self._update_source_ui))
-        self.dock_playlist = QDockWidget("재생목록", self)
-        self.dock_playlist.setObjectName("dock_playlist")
-        self.dock_playlist.setWidget(self.playlist_panel)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_playlist)
-        self.tabifyDockWidget(self.dock_library, self.dock_playlist)
-        self.dock_library.raise_()
+        self.playlist_panel.select_list(str(self.settings.q.value("playlist/current", "") or ""))
+        self.playlists.changed.connect(self._sync_library_marks)
+        self.playlist_panel.current_changed.connect(self._on_playlist_picked)
+        self._sync_library_marks()
         self._from_playlist = False
         self._from_library = False
         self._source = ""            # 지금 재생의 출처: "playlist" | "library" | "" (링크·파일 하나)
-        self.library.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.library.list.customContextMenuRequested.connect(self._library_menu)
 
-        # --- 자동 받기 (라이브러리·재생목록 옆 탭)
         self.autodl_store = AutoDownloadStore(parent=self)
-        self.autodl_panel = AutoDownloadPanel(self.autodl_store)
-        self.autodl_panel.pause_streaming.setChecked(self.settings.auto_pause_streaming)
-        self.dock_autodl = QDockWidget("자동 받기", self)
-        self.dock_autodl.setObjectName("dock_autodl")
-        self.dock_autodl.setWidget(self.autodl_panel)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_autodl)
-        self.tabifyDockWidget(self.dock_playlist, self.dock_autodl)
-        self.dock_library.raise_()
-
-        self.downloads = DownloadPanel()
-        self.downloads.play_requested.connect(self.open_target)
-        self.downloads.job_finished.connect(lambda _p: self.library.rescan())
-        self.dock_downloads = QDockWidget("다운로드", self)
-        self.dock_downloads.setObjectName("dock_downloads")
-        self.dock_downloads.setWidget(self.downloads)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_downloads)
-        self.dock_downloads.hide()
+        self.get_panel = GetPanel(self.autodl_store, self.row_thumbs)
+        self.get_panel.set_pause_streaming(self.settings.auto_pause_streaming)
+        self.get_panel.set_summary(settings_summary(self.settings))
+        self.get_panel.get_requested.connect(self._get_from_text)
+        self.get_panel.settings_requested.connect(self.open_get_settings)
+        self.get_panel.play_requested.connect(self.open_target)
+        self.get_panel.reveal_requested.connect(reveal_in_folder)
+        self.get_panel.playlist_add_requested.connect(self._add_to_playlist_menu)
+        self.get_panel.open_saved_requested.connect(self.open_save_folder)
+        self.get_panel.job_finished.connect(self._on_job_finished)
+        self.get_panel.next_requested.connect(self._show_saved)
         self._build_side_rail()
 
-        # 자동 받기 실행기: 받을 목록을 앞에서부터 하나씩 (기존 미리 받기 작업으로, 다운로드 창에 진행 표시)
+        # 자동 받기 실행기: 기다리는 영상을 앞에서부터 하나씩 (진행은 '받기' 창에 표시)
         self.autodl = AutoDownloader(self.autodl_store, self._make_auto_job, self._auto_wait_reason,
                                      js_runtime=self.js_runtime, parent=self)
-        self.autodl.status_changed.connect(self.autodl_panel.set_status)
+        self.autodl.status_changed.connect(self.get_panel.set_status)
         self.autodl.item_finished.connect(self._on_auto_item_finished)
         self.autodl.source_fetched.connect(self._on_source_fetched)
         self._first_sources: set[int] = set()
-        ap = self.autodl_panel
+        ap = self.get_panel
         ap.enabled_toggled.connect(self._set_autodl_enabled)
         ap.pause_streaming_toggled.connect(lambda on: setattr(self.settings, "auto_pause_streaming", on))
         ap.add_playlist_link_requested.connect(self._add_playlist_source)
         ap.add_liked_requested.connect(self._add_liked_source)
-        ap.add_link_requested.connect(self._queue_link_dialog)
         ap.check_now_requested.connect(lambda: self.autodl.check_sources(force=True))
-        ap.play_requested.connect(self.open_target)
-        ap.reveal_requested.connect(reveal_in_folder)
         self.playlist_panel.download_links_requested.connect(self._queue_playlist_links)
+        self.playlist_panel.download_item_requested.connect(
+            lambda name, url, title: self._queue_add([(url, title)], name, playlist=name, replace_link=True))
         QTimer.singleShot(4000, self.autodl.start)
 
         # --- 상태 표시줄
@@ -1188,9 +923,11 @@ class MainWindow(QMainWindow):
             lambda vid, n: self.statusBar().showMessage(f"SponsorBlock: 건너뛸 구간 {n}개", 3000) if n else None)
 
         # --- 유튜브 주소 풀기
-        self.resolver = StreamResolver(self.js_runtime, self.settings.stream_max_height,
+        self.resolver = StreamResolver(self.js_runtime, self._stream_height(),
                                        js_runtime_path=bootstrap.find_tool(self.js_runtime) if self.js_runtime else None,
                                        pot_cli=self.pot_cli)
+        self.resolver.auto = self.settings.stream_max_height == 0
+        self.resolver.hw_av1 = self.settings.q.value("hw/av1", False, type=bool)
         self.resolver.warm_up()
         self.resolver.resolved.connect(self._on_stream_resolved)
         self.resolver.retrying.connect(
@@ -1291,6 +1028,7 @@ class MainWindow(QMainWindow):
         p.buffering_changed.connect(self._on_buffering)
         p.load_failed.connect(self._on_load_failed)
         p.audio_failed.connect(self._on_audio_failed)
+        p.quality_judged.connect(self._on_quality_judged)
         p.eof_reached.connect(self._on_eof)
         p.subs_changed.connect(self._on_subs_changed)
         self.resolver.started.connect(self._on_resolve_started)
@@ -1328,17 +1066,17 @@ class MainWindow(QMainWindow):
 
         m_file = mb.addMenu("파일")
         act(m_file, "파일 열기…", self.open_file_dialog, "Ctrl+O")
-        act(m_file, "통영상 탐색기 (폴더를 썸네일로)…", self.open_explorer, "Ctrl+E")
+        act(m_file, "통영상 탐색기 (폴더를 썸네일로)…", lambda: self.open_explorer(), "Ctrl+E")
         act(m_file, "링크 입력창으로", lambda: (self.url_edit.setFocus(), self.url_edit.selectAll()), "Ctrl+L")
-        act(m_file, "유튜브 다운로드…", self.open_download_dialog, "Ctrl+D")
+        act(m_file, "유튜브 영상 받기 (파일로 저장)", self.show_get, "Ctrl+D")
         act(m_file, "복사한 링크 붙여넣고 재생", self.play_from_clipboard, "Ctrl+V")
         self.m_recent = m_file.addMenu("최근 항목")
         self.m_recent.aboutToShow.connect(self._fill_recent)
         m_file.addSeparator()
-        act(m_file, "저장 폴더 열기 (녹화·녹음·미리 받기)", self.open_save_folder, "Ctrl+Shift+O")
+        act(m_file, "저장 폴더 열기 (받은 영상·녹화·녹음)", self.open_save_folder, "Ctrl+Shift+O")
         act(m_file, "유튜브에서 열기 (브라우저)", self._open_in_browser)
         act(m_file, "캡처 폴더 열기", lambda: self._open_folder(Path(self.settings.capture_dir)))
-        act(m_file, "라이브러리 폴더 추가…", self.library.add_folder_dialog)
+        act(m_file, "내 영상에 폴더 추가…", self.library.add_folder_dialog)
         act(m_file, "종료", self.close, "Ctrl+Q")
 
         m_play = mb.addMenu("재생")
@@ -1352,8 +1090,8 @@ class MainWindow(QMainWindow):
         self.a_sponsor = act(m_play, "협찬 구간 자동 건너뛰기 (SponsorBlock)", self._toggle_sponsor, checkable=True, checked=True)
         self.a_audio_only = act(m_play, "소리만 재생 (영상 끄기)", self.toggle_audio_only, "Ctrl+B", checkable=True)
         m_play.addSeparator()
-        act(m_play, "다음 영상 (재생목록·라이브러리, N)", self.play_next)
-        act(m_play, "이전 영상 (재생목록·라이브러리, P)", self.play_prev)
+        act(m_play, "다음 영상 (재생목록·내 영상, N)", self.play_next)
+        act(m_play, "이전 영상 (재생목록·내 영상, P)", self.play_prev)
         act(m_play, "재생목록 보기", self.show_playlist, "Ctrl+Shift+L")
         # 반복: 안 함 / 한 곡 반복 / 목록 반복 (재생 막대 반복 버튼·재생목록 '목록 반복'과 같은 상태)
         m_rep = m_play.addMenu("반복")
@@ -1368,8 +1106,8 @@ class MainWindow(QMainWindow):
             self.a_repeat[mode] = a
         m_rep.addSeparator()
         act(m_rep, "반복 바꾸기", self.cycle_repeat, "Ctrl+T")
-        act(m_file, "받을 목록에 담기 (입력칸의 유튜브 링크, 자동 받기)", self._queue_from_url_bar, "Ctrl+Shift+D")
-        act(m_file, "자동 받기 보기", lambda: self._show_dock(self.dock_autodl))
+        act(m_file, "나중에 차례로 받기 (입력칸의 유튜브 링크)", self._queue_from_url_bar, "Ctrl+Shift+D")
+        act(m_file, "받기 설정 (화질·자막·저장 폴더)…", self.open_get_settings)
         act(m_play, "지금 영상을 재생목록에 추가", lambda: self._add_to_playlist_menu(self._current, self.lbl_title.text() if is_url(self._current) else "") if self._current else self.notify("먼저 영상을 열어 주세요"))
         m_play.addSeparator()
         act(m_play, "녹화 · 녹음…", self.open_record_dialog, "Ctrl+R")
@@ -1383,9 +1121,7 @@ class MainWindow(QMainWindow):
         one = self.settings.q.value("play/repeat_one", False, type=bool)
         self.set_repeat_mode("one" if one else ("list" if self.playlists.repeat else "off"), announce=False)
         self.controls.repeat_clicked.connect(self.cycle_repeat)
-        # 마우스를 올리면 나오는 안내: 옆 창 탭 설명 + 윈도우에서는 단축키를 Ctrl+ 로
-        self.tabifiedDockWidgetActivated.connect(lambda _d: QTimer.singleShot(0, self._apply_tab_tips))
-        QTimer.singleShot(800, self._apply_tab_tips)
+        # 마우스를 올리면 나오는 안내: 윈도우에서는 단축키를 Ctrl+ 로
         QTimer.singleShot(0, self._localize_tooltips)
 
         m_view = mb.addMenu("보기")
@@ -1440,23 +1176,36 @@ class MainWindow(QMainWindow):
             a = act(m_mag, label, lambda _c, v=val: self._set_max_mag(v), checkable=True, checked=abs(cur - val) < 0.01)
             g3.addAction(a)
         m_view.addSeparator()
-        act(m_view, "라이브러리 펼치기·접기", lambda: self.toggle_side("library"), "Ctrl+1")
-        act(m_view, "재생목록 펼치기·접기", lambda: self.toggle_side("playlist"))
-        act(m_view, "자동 받기 펼치기·접기", lambda: self.toggle_side("autodl"))
-        act(m_view, "다운로드 창 보이기·숨기기", self._toggle_downloads, "Ctrl+2")
+        for key, _ico, name, keys, _tip in self.SIDES:
+            act(m_view, f"{name} 펼치기·접기", lambda _c=False, k=key: self.toggle_side(k), keys.replace("⌘", "Ctrl+"))
         act(m_view, "옆 창 접기", lambda: self.collapse_side(), "Ctrl+\\")
         self.a_side_auto = act(m_view, "재생을 시작하면 옆 창 접기", self._set_side_autocollapse, checkable=True,
                                checked=self.settings.q.value("view/side_autocollapse", True, type=bool))
-        act(m_view, "라이브러리 검색", self._focus_search, "Ctrl+Shift+F")
+        act(m_view, "내 영상 찾기", self._focus_search, "Ctrl+Shift+F")
 
         m_set = mb.addMenu("설정")
+        m_pq = m_set.addMenu("재생 품질")
+        m_pq.setToolTipsVisible(True)
+        g_pq = QActionGroup(self)
+        self.a_quality = {}
+        for mode, text, tip in (
+            ("auto", "자동 — 이 컴퓨터에 맞춤 (권장)", "그래픽 카드가 여유 있게 감당하는 가장 좋은 화질을 재 보고 고릅니다"),
+            ("high", "최고 화질", "가장 또렷하게 키우고 하늘·그림자의 색 띠를 없앱니다. 그래픽 카드를 가장 많이 씁니다"),
+            ("balanced", "균형", "또렷한 화질과 가벼움의 중간"),
+            ("fast", "부드러움 우선 (느린 컴퓨터)", "화질 처리를 줄여 끊김 없이 보이는 것을 먼저 챙깁니다"),
+        ):
+            a = act(m_pq, text, lambda _c=False, m=mode: self._set_quality(m), checkable=True,
+                    checked=mode == self.settings.play_quality)
+            a.setToolTip(tip)
+            g_pq.addAction(a)
+            self.a_quality[mode] = a
         m_q = m_set.addMenu("유튜브 스트리밍 최대 화질")
         g4 = QActionGroup(self)
-        for h, label in ((720, "720p"), (1080, "1080p (기본)"), (1440, "1440p"), (2160, "4K"), (4320, "8K")):
+        for h, label in ((0, "자동 — 인터넷 속도와 화면에 맞춤 (권장)"), (720, "720p"), (1080, "1080p"), (1440, "1440p"), (2160, "4K"), (4320, "8K")):
             a = act(m_q, label, lambda _c, hh=h: self._set_stream_height(hh), checkable=True,
                     checked=(h == self.settings.stream_max_height))
             g4.addAction(a)
-        act(m_set, "다운로드 폴더 변경…", self._change_download_dir)
+        act(m_set, "저장 폴더 바꾸기…", self._change_download_dir)
         act(m_set, "캡처 저장 폴더 변경…", self._change_capture_dir)
         self.m_audio = m_set.addMenu("소리 출력 장치")
         self.m_audio.aboutToShow.connect(self._fill_audio_devices)
@@ -1545,8 +1294,7 @@ class MainWindow(QMainWindow):
         self.player.setFocus()
 
     def _download_search_result(self, url: str) -> None:
-        self.url_edit.setText(url)
-        self.open_download_dialog()
+        self.start_get(url)
 
     def on_file_renamed(self, old: str, new: str) -> None:
         """통영상 탐색기에서 파일 이름을 바꿈: 재생목록·최근 목록·지금 재생 중인 파일 경로를 새 이름으로."""
@@ -1564,14 +1312,16 @@ class MainWindow(QMainWindow):
             pass
         print(f"[explorer] 이름 바뀜: {old} → {new} (재생목록 {n}곳)", file=sys.stderr, flush=True)
 
-    def open_explorer(self) -> None:
-        """통영상 탐색기를 따로 도는 창으로 연다 (재생 중인 파일의 폴더, 그 파일을 골라 둠).
+    def open_explorer(self, folder: str = "") -> None:
+        """통영상 탐색기를 따로 도는 창으로 연다 (folder 를 안 주면 재생 중인 파일의 폴더, 그 파일을 골라 둠).
 
         썸네일·장면 미리보기를 만드는 일이 이 프로세스(재생 화면)와 섞이지 않게 explorer/ 는 다른 프로세스다.
         켜져 있으면 통로로 보내 바로 보이고, 없으면 띄운다. 이 함수는 기다리지 않는다 (재생이 끊기지 않게).
         """
-        cur = self._current if (self._current and not is_url(self._current) and os.path.isfile(self._current)) else ""
-        folder = os.path.dirname(cur) if cur else ""
+        cur = ""
+        if not folder and self._current and not is_url(self._current) and os.path.isfile(self._current):
+            cur = self._current
+            folder = os.path.dirname(cur)
         if self._explorer is None:
             self._explorer = ipc.ExplorerLauncher(self)
         self._explorer.open(folder, cur)
@@ -1603,11 +1353,9 @@ class MainWindow(QMainWindow):
         self.set_vr(False)
         self._media_audio = (not is_url(target)) and Path(target).suffix.lower() in AUDIO_EXTENSIONS
         self._fit_pending = True       # 이 파일의 영상 크기를 처음 알게 되면 창을 한 번 맞춘다
-        try:   # 음악 파일·소리만 재생 때 끈 영상 트랙을 되살린다 (안 그러면 다음 영상이 화면 없이 나옴).
-            # 소리만 재생이어도 일단 켜서 연다: 소리 없는 영상에 vid=no 로 열면 mpv 가 '재생할 트랙 없음'으로 실패한다.
-            self.player.mpv["vid"] = "auto"
-        except Exception:  # noqa: BLE001
-            pass
+        # 음악 파일·소리만 재생 때 끈 영상 트랙을 되살린다 (안 그러면 다음 영상이 화면 없이 나옴).
+        # 소리만 재생이어도 일단 켜서 연다: 소리 없는 영상에 vid=no 로 열면 mpv 가 '재생할 트랙 없음'으로 실패한다.
+        self.player.set_prop("vid", "auto")
         self._cover_for = ""
         self.music.set_cover(None)
         self._apply_music_mode()
@@ -1623,6 +1371,7 @@ class MainWindow(QMainWindow):
         self._refetching = False
         self._audio_retries = 0
         self._resume_at = 0.0
+        self._lowering = 0
         self._pending_rs = None
         if self._current_is_youtube:
             self.lbl_title.setText("유튜브 정보 가져오는 중…")
@@ -1652,72 +1401,107 @@ class MainWindow(QMainWindow):
         self.player.setFocus()
 
     # ------------------------------------------------------------------ 옆 창 (펼치기·접기)
-    # 2026-11-19 사용자 요청: 라이브러리 등 왼쪽 창은 필요할 때만 펼친다. 왼쪽 끝 세로 막대의 아이콘을 누르면
-    # 그 창이 펼쳐지고 다시 누르면 접힌다. 한 번에 하나만 (탭 대신 막대로 고른다). 재생을 시작하면 기본으로 접힌다.
+    # 2026-12-24 시안 A '이름표 막대': 왼쪽 끝 세로 막대에 아이콘과 이름을 일하는 순서대로(받기 → 내 영상 → 재생목록)
+    # 놓는다. 누르면 그 창 하나만 펼쳐지고, 켜진 이름을 다시 누르면 접힌다. 재생을 시작하면 기본으로 접힌다.
+    SIDES = (("get", "download", "받기", "⌘1", "유튜브 영상을 파일로 받기 · 받는 중인 영상과 녹화 진행 상황"),
+             ("library", "film", "내 영상", "⌘2", "이 컴퓨터의 영상·음악 찾기, 재생목록에 담기"),
+             ("playlist", "list", "재생목록", "⌘3", "수업 순서대로 담아 두고 차례로 재생"))
+
     def _build_side_rail(self) -> None:
         bar = QToolBar("옆 창", self)
         bar.setObjectName("siderail")
         bar.setMovable(False)
         bar.setFloatable(False)
         bar.setOrientation(Qt.Orientation.Vertical)
-        bar.setIconSize(QSize(22, 22))
-        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         bar.toggleViewAction().setVisible(False)          # 오른쪽 클릭 메뉴로 막대 자체를 숨기지 못하게
         self.addToolBar(Qt.ToolBarArea.LeftToolBarArea, bar)
         self.side_rail = bar
-        self._left_docks = {"library": self.dock_library, "playlist": self.dock_playlist, "autodl": self.dock_autodl}
-        self._rail_acts: dict[str, QAction] = {}
-        for key, ico, name, keys in (("library", "library", "라이브러리", " (⌘1)"), ("playlist", "list", "재생목록", ""),
-                                      ("autodl", "autodl", "자동 받기", "")):
-            a = QAction(icons.icon(ico, "#9a9daa", AMBER, 22), name, self)
-            a.setCheckable(True)
-            a.setToolTip(bootstrap.keys(f"{name}{keys} — 누르면 펼치고, 다시 누르면 접습니다"))
-            a.triggered.connect(lambda _c=False, k=key: self.toggle_side(k))
-            bar.addAction(a)
-            self._rail_acts[key] = a
-        spacer = QWidget()
-        spacer.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
-        spacer.setStyleSheet("background: transparent;")
-        bar.addWidget(spacer)
-        a = QAction(icons.icon("download", "#9a9daa", AMBER, 22), "다운로드", self)
-        a.setCheckable(True)
-        a.setToolTip(bootstrap.keys("다운로드 진행 창 (⌘2) — 미리 받기·녹화 진행 상황"))
-        a.triggered.connect(lambda _c=False: self._toggle_downloads())
-        bar.addAction(a)
-        self._rail_acts["downloads"] = a
-        for d in (*self._left_docks.values(), self.dock_downloads):
+        panels = {"get": self.get_panel, "library": self.library, "playlist": self.playlist_panel}
+        self._left_docks: dict[str, QDockWidget] = {}
+        self._rail_btns: dict[str, RailButton] = {}
+        prev = None
+        for key, ico, name, keys, tip in self.SIDES:
+            d = QDockWidget(name, self)
+            d.setObjectName(f"dock_{key}")
+            d.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
+            no_title = QWidget(d)                         # 제목은 창 안에 크게 있으므로 도크 제목 줄은 없앤다
+            no_title.setFixedHeight(0)
+            d.setTitleBarWidget(no_title)
+            d.setWidget(panels[key])
+            d.toggleViewAction().setVisible(False)
+            self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, d)
+            if prev is not None:
+                self.tabifyDockWidget(prev, d)
+            prev = d
+            self._left_docks[key] = d
+            b = RailButton(ico, name)
+            b.setToolTip(bootstrap.keys(f"{tip} ({keys})\n누르면 펼치고, 다시 누르면 접습니다"))
+            b.clicked.connect(lambda _c=False, k=key: self.toggle_side(k))
+            bar.addWidget(b)
+            self._rail_btns[key] = b
             d.visibilityChanged.connect(lambda _v: QTimer.singleShot(0, self._update_rail))
+        self.get_panel.running_changed.connect(self._rail_btns["get"].set_badge)
         self._advancing = False     # 이전·다음·자동 다음 영상으로 넘어가는 중 (이땐 옆 창을 건드리지 않음)
+        try:
+            self._side_w = int(self.settings.q.value("view/side_width", 348))
+        except (TypeError, ValueError):
+            self._side_w = 348
         last = str(self.settings.q.value("view/side_panel", "library") or "")
+        last = "get" if last == "autodl" else last        # v0.7.2 까지의 이름
         if last in self._left_docks:
             self.show_side(last, remember=False)
         else:
             self.collapse_side(remember=False)
 
     def toggle_side(self, key: str) -> None:
-        d = self._left_docks[key]
-        if d.isVisible() and not self._fullscreen:
+        if self._left_docks[key].isVisible() and not self._fullscreen:
             self.collapse_side()
         else:
             self.show_side(key)
+        self._update_rail()          # 눌린 단추가 스스로 켜고 끈 표시를 실제 상태로
+
+    def side_open(self) -> str:
+        """펼쳐져 있는 옆 창 이름 ("" = 접힘)."""
+        return next((k for k, d in self._left_docks.items() if d.isVisible()), "")
+
+    def _remember_side_width(self) -> None:
+        """사용자가 정한 옆 창 폭을 세 창이 함께 쓰고, 다음에 켤 때도 그대로."""
+        key = self.side_open()
+        if key and not self._fullscreen:
+            w = self._left_docks[key].width()
+            if w >= 200 and w != self._side_w:
+                self._side_w = w
+                self.settings.q.setValue("view/side_width", w)
+
+    def _leave_side_focus(self) -> None:
+        """접힐 창이 키 입력을 받고 있었으면 영상으로 돌린다. 그냥 숨기면 Qt 가 위쪽 링크 칸으로 넘겨서
+        스페이스(일시정지)·화살표가 글자 입력이 된다."""
+        w = self.focusWidget()             # (앱이 뒤에 있을 때도 이 창이 기억하는 자리)
+        if w is not None and any(d.isAncestorOf(w) for d in self._left_docks.values()):
+            self.player.setFocus()
 
     def show_side(self, key: str, remember: bool = True) -> None:
-        """그 창 하나만 펼친다 (다른 왼쪽 창은 접는다)."""
+        """그 창 하나만 펼친다 (다른 창은 접는다). 전체화면 중이면 끝낼 때 펼친다."""
         d = self._left_docks[key]
         if self._fullscreen:
             for o in self._left_docks.values():
                 self._dock_state[o] = o is d
-        else:
+        elif not d.isVisible():
+            self._remember_side_width()
+            self._leave_side_focus()
             for o in self._left_docks.values():
                 if o is not d:
                     o.hide()
             d.show()
             d.raise_()
+            self.resizeDocks([d], [self._side_w], Qt.Orientation.Horizontal)
         if remember:
             self.settings.q.setValue("view/side_panel", key)
         QTimer.singleShot(0, self._update_rail)
 
     def collapse_side(self, remember: bool = True) -> None:
+        self._remember_side_width()
+        self._leave_side_focus()
         for o in self._left_docks.values():
             if self._fullscreen:
                 self._dock_state[o] = False
@@ -1727,20 +1511,9 @@ class MainWindow(QMainWindow):
             self.settings.q.setValue("view/side_panel", "")
         QTimer.singleShot(0, self._update_rail)
 
-    def _toggle_downloads(self) -> None:
-        if self.dock_downloads.isVisible():
-            self.dock_downloads.hide()
-        else:
-            self._show_dock(self.dock_downloads)
-        QTimer.singleShot(0, self._update_rail)
-
     def _update_rail(self) -> None:
-        acts = getattr(self, "_rail_acts", {})
-        for key, d in getattr(self, "_left_docks", {}).items():
-            if key in acts:
-                acts[key].setChecked(d.isVisible())
-        if "downloads" in acts:
-            acts["downloads"].setChecked(self.dock_downloads.isVisible())
+        for key, d in self._left_docks.items():
+            self._rail_btns[key].setChecked(d.isVisible())
 
     def _set_side_autocollapse(self, on: bool) -> None:
         self.settings.q.setValue("view/side_autocollapse", bool(on))
@@ -1823,10 +1596,7 @@ class MainWindow(QMainWindow):
         """맥: 재생을 잠깐 멈추고 드라이브 빠른 길로 통째로 받는다 (다른 읽기가 있으면 드라이브가 느린 길로 가서)."""
         r = self.player.cloud.reader_for(path) if self.player.cloud else None
         pos = float(self.player.property("time-pos", 0.0) or 0.0)
-        try:
-            self.player.mpv.pause = True
-        except Exception:  # noqa: BLE001
-            pass
+        self.player.set_pause(True)
         if r is not None:
             r.suspend()
         size = os.path.getsize(path)
@@ -1886,10 +1656,7 @@ class MainWindow(QMainWindow):
             r.resume()
             r.start_full()
             self._cloud_timer.start()
-        try:
-            self.player.mpv.pause = False
-        except Exception:  # noqa: BLE001
-            pass
+        self.player.set_pause(False)
         self.notify(f"한 번에 받지 못해 받아 오면서 재생합니다 ({err or '알 수 없는 오류'})", 7000)
 
     def _on_stream_resolved(self, rs) -> None:
@@ -1925,6 +1692,9 @@ class MainWindow(QMainWindow):
         import time as _time
         self._pending_rs = None
         self._show_loading("영상을 불러오는 중…")
+        if getattr(self, "_lowering", 0):         # 화질을 낮춰 이어 보기: 바꾸는 순간의 자리부터
+            self._lowering = 0
+            self._resume_at = float(self.player.property("time-pos") or 0.0)
         start = getattr(self, "_resume_at", 0.0) or start_seconds(rs.url)   # 소리를 다시 받았으면 보던 자리부터
         self._resume_at = 0.0
         audio, later = rs.audio_url, getattr(rs, "audio_later", "")
@@ -1942,6 +1712,9 @@ class MainWindow(QMainWindow):
         if url != self._current:
             return
         self._awaiting_resolve = False
+        if getattr(self, "_lowering", 0):         # 낮은 화질 주소를 못 받음 → 보던 것을 그대로 이어 본다
+            self._lowering = 0
+            return
         # 앱 내부 풀기에 실패하면 mpv 가 직접 연다 (일반 영상 주소, 내장 ytdl 훅)
         if self._current_is_youtube:
             self.notify(f"유튜브 주소를 풀지 못했습니다 ({message}). 다른 방식으로 다시 시도합니다", 8000)
@@ -2105,7 +1878,7 @@ class MainWindow(QMainWindow):
         self._update_source_ui()
 
     def _source_text(self) -> tuple[str, str, str]:
-        """(종류, 배지 글, 안내) — 시안 A: 재생목록 = 앰버, 라이브러리 = 파랑."""
+        """(종류, 배지 글, 안내) — 재생목록 = 앰버, 내 영상 = 파랑."""
         if self._source == "playlist" and self.playlists.active:
             name = self.playlists.active
             pl = self.playlists.get(name)
@@ -2115,8 +1888,8 @@ class MainWindow(QMainWindow):
                     f"재생목록 '{name}'의 {i}번째 영상을 재생 중 — 누르면 재생목록에서 보여 줍니다")
         if self._source == "library" and self._current:
             folder = self.library.folder_label(self._current)
-            return ("library", f"라이브러리 · {folder}",
-                    f"라이브러리 '{folder}' 폴더에서 재생 중 — 누르면 라이브러리에서 보여 줍니다")
+            return ("library", f"내 영상 · {folder}",
+                    f"내 영상 '{folder}' 폴더에서 재생 중 — 누르면 내 영상 창에서 보여 줍니다")
         return ("", "", "")
 
     def _update_source_ui(self) -> None:
@@ -2125,15 +1898,17 @@ class MainWindow(QMainWindow):
         if getattr(self, "edge", None):
             self.edge.set_source(kind, text)
         self.library.set_now_playing(self._current if kind == "library" else "")
-        self._apply_tab_tips()
+        # 옆 창이 접혀 있어도 어디서 재생 중인지 막대의 점으로
+        self._rail_btns["playlist"].set_dot("#f59e0b" if kind == "playlist" else "")
+        self._rail_btns["library"].set_dot("#60a5fa" if kind == "library" else "")
 
     def _reveal_source(self) -> None:
-        """출처 배지를 누르면: 그 탭을 열고 재생 중인 줄로."""
+        """출처 배지를 누르면: 그 창을 펼치고 재생 중인 줄로."""
         if self._source == "playlist" and self.playlists.active:
-            self._show_dock(self.dock_playlist)
+            self.show_side("playlist")
             self.playlist_panel.reveal_playing()
         elif self._source == "library":
-            self._show_dock(self.dock_library)
+            self.show_side("library")
             self.library.reveal(self._current)
 
     def play_next(self) -> None:
@@ -2143,7 +1918,7 @@ class MainWindow(QMainWindow):
         self._advance(lambda: self._play_step(-1))
 
     def _play_step(self, delta: int) -> None:
-        """재생목록이면 목록 순서, 라이브러리에서 연 것이면 라이브러리에 보이는 순서로 이전·다음."""
+        """재생목록이면 목록 순서, 내 영상에서 연 것이면 내 영상에 보이는 순서로 이전·다음."""
         if self.playlists.active:
             (self.playlist_next if delta > 0 else self.playlist_prev)()
             return
@@ -2152,9 +1927,9 @@ class MainWindow(QMainWindow):
             if nxt:
                 self._play_from_library(nxt)
             else:
-                self.notify("라이브러리 목록의 " + ("마지막" if delta > 0 else "첫") + " 영상입니다", 3000)
+                self.notify("내 영상 목록의 " + ("마지막" if delta > 0 else "첫") + " 영상입니다", 3000)
             return
-        self.notify("이전·다음은 재생목록이나 라이브러리에서 재생할 때 쓸 수 있어요", 3500)
+        self.notify("이전·다음은 재생목록이나 내 영상에서 재생할 때 쓸 수 있어요", 3500)
 
     def _open_playlist_item(self, item) -> None:
         if not item.is_link and not Path(item.target).exists():
@@ -2179,10 +1954,7 @@ class MainWindow(QMainWindow):
     def set_repeat_mode(self, mode: str, announce: bool = True) -> None:
         """한 곡 반복은 mpv loop-file(파일을 바꿔도 유지), 목록 반복은 재생목록 설정."""
         self._repeat_mode = mode
-        try:
-            self.player.mpv["loop-file"] = "inf" if mode == "one" else "no"
-        except Exception:  # noqa: BLE001
-            pass
+        self.player.set_prop("loop-file", "inf" if mode == "one" else "no")
         if self.playlists.repeat != (mode == "list"):
             self.playlists.set_options(repeat=(mode == "list"))
         self.settings.q.setValue("play/repeat_one", mode == "one")
@@ -2285,10 +2057,36 @@ class MainWindow(QMainWindow):
                 name = acts[a]
         if self.playlists.add(name, target, title):
             self.playlist_panel.select_list(name)
-            self.notify(f"'{name}'에 추가했습니다", 2500, "목록 보기", self.show_playlist)
+            self.notify(f"'{name}'에 추가했습니다", 2500, "재생목록 보기", self.show_playlist)
 
     def show_playlist(self) -> None:
-        self._show_dock(self.dock_playlist)
+        self.show_side("playlist")
+
+    # ---- 내 영상의 ＋ / ✓ (지금 고른 재생목록에 담기·빼기)
+    def _sync_library_marks(self) -> None:
+        name = self.playlist_panel.current_name()
+        p = self.playlists.get(name)
+        self.library.set_playlist(name, [i.target for i in p.items] if p else [])
+
+    def _on_playlist_picked(self, name: str) -> None:
+        self.settings.q.setValue("playlist/current", name)
+        self._sync_library_marks()
+
+    def _toggle_in_playlist(self, path: str) -> None:
+        name = self.playlist_panel.current_name()
+        p = self.playlists.get(name)
+        key = path_key(path)
+        i = next((k for k, it in enumerate(p.items if p else []) if not it.is_link and path_key(it.target) == key), -1)
+        if i >= 0:
+            self.playlists.remove(name, i)
+            self.notify(f"‘{name}’에서 뺐습니다", 2500, "되돌리기", lambda: self._undo_remove(name, path, i))
+        elif self.playlists.add(name, path):
+            self.notify(f"‘{name}’에 담았습니다", 2500, "재생목록 보기", self.show_playlist)
+
+    def _undo_remove(self, name: str, path: str, i: int) -> None:
+        p = self.playlists.get(name)
+        if p is not None and self.playlists.add(name, path):
+            self.playlists.move_to(name, len(p.items) - 1, i)
 
     def _library_menu(self, pos) -> None:
         from PySide6.QtWidgets import QMenu
@@ -2297,22 +2095,12 @@ class MainWindow(QMainWindow):
             return
         root = self.library.header_root(it)
         if root is not None:      # 폴더 제목 줄
-            m = QMenu(self)
-            a_fold = m.addAction("펼치기" if root in self.library._collapsed else "접기")  # noqa: SLF001
-            a_open = m.addAction("폴더 열기")
-            a_rm = m.addAction("라이브러리에서 이 폴더 빼기") if self.library.is_library_folder(root) else None
-            a = m.exec(self.library.list.viewport().mapToGlobal(pos))
-            if a is a_fold:
-                self.library.toggle_collapsed(root)
-            elif a is a_open:
-                self._open_folder(Path(root))
-            elif a is not None and a is a_rm:
-                self.library.remove_folder(root)
+            self.library.folder_menu(root).popup(self.library.list.viewport().mapToGlobal(pos))
             return
         path = str(it.data(Qt.ItemDataRole.UserRole) or "")
         m = QMenu(self)
         a_play = m.addAction("재생")
-        a_pl = m.addAction("재생목록에 추가")
+        a_pl = m.addAction("재생목록 골라 담기…" if len(self.playlists.names()) > 1 else "재생목록에 담기")
         a_reveal = m.addAction("폴더에서 보기")
         a = m.exec(self.library.list.viewport().mapToGlobal(pos))
         if a is a_play:
@@ -2547,8 +2335,8 @@ class MainWindow(QMainWindow):
     def open_record_dialog(self) -> None:
         if self._rec_running():
             self.controls.set_recording(True)
-            self._show_dock(self.dock_downloads)
-            self.notify("녹화가 진행 중입니다. 끝난 뒤 다시 녹화할 수 있습니다 (진행 상황은 오른쪽 '다운로드' 창)", 5000)
+            self.notify("녹화가 진행 중입니다. 끝난 뒤 다시 녹화할 수 있습니다", 5000,
+                        "진행 보기", lambda: self.show_side("get"))
             return
         src, is_link = self._record_source()
         if not src:
@@ -2646,13 +2434,12 @@ class MainWindow(QMainWindow):
             self._rec_timer = QTimer(self)
             self._rec_timer.setInterval(1000)
             self._rec_timer.timeout.connect(self._update_rec_status)
-        self.downloads.add_job(job)
+        self.get_panel.add_job(job)
         self._rec_timer.start()
         self._update_rec_status()
-        self._show_dock(self.dock_downloads)
         kind = "녹음" if audio else "녹화"
         span = "전체" if a is None else f"{fmt_time(a)} ~ {fmt_time(b or 0)}"
-        self.notify(f"{kind}을 시작했습니다 ({span}). 진행 상황은 오른쪽 '다운로드' 창에 보입니다", 4500)
+        self.notify(f"{kind}{'을' if audio else '를'} 시작했습니다 ({span})", 4500, "진행 보기", lambda: self.show_side("get"))
         if self._rec_dialog is not None:
             self._rec_dialog.close()
 
@@ -2683,7 +2470,7 @@ class MainWindow(QMainWindow):
             self._open_folder(d)
 
     def show_recordings(self) -> None:
-        self._show_dock(self.dock_library)
+        self.show_side("library")
         self.library.set_filter("rec")
 
     # ------------------------------------------------------------------ 업데이트
@@ -2760,7 +2547,7 @@ class MainWindow(QMainWindow):
         if self._update_dialog is not None:
             self._update_dialog.close()
             self._update_dialog = None
-        if self.downloads.has_running():
+        if self.get_panel.has_running():
             r = QMessageBox.question(self, "업데이트", "받는 중이거나 녹화 중인 작업이 있습니다. 취소하고 업데이트할까요?")
             if r != QMessageBox.StandardButton.Yes:
                 self.notify("업데이트 준비가 끝났습니다. 다음에 '업데이트 확인'을 누르면 설치합니다", 6000)
@@ -2814,6 +2601,7 @@ class MainWindow(QMainWindow):
     def _on_buffering(self, on: bool) -> None:
         if on and self._current:
             self._show_loading("버퍼링 중… 잠시 기다려 주세요")
+            self._count_stall()
         elif self.loading.isVisible() and not on:
             self.loading.hide()
 
@@ -2825,6 +2613,7 @@ class MainWindow(QMainWindow):
     def _on_file_loaded(self, path: str) -> None:
         self.loading.hide()
         self._refetching = False
+        self._start_net_watch()
         if getattr(self, "_lowq_note", ""):
             self.notify(self._lowq_note, 6000)
             self._lowq_note = ""
@@ -2850,7 +2639,7 @@ class MainWindow(QMainWindow):
             self.toggle_audio_only(False)
             self.notify("이 영상에는 소리가 없어 화면을 보여 줍니다 (소리만 재생 끔)", 5000)
         elif self._audio_only or self._media_audio:
-            self.player.mpv["vid"] = "no"     # 표지 그림은 mpv 가 아니라 음악 화면이 그린다
+            self.player.set_prop("vid", "no")     # 표지 그림은 mpv 가 아니라 음악 화면이 그린다
         self._apply_music_mode()
         self.player.add_pending_subtitles()
         if self._current and not is_url(self._current):
@@ -2905,8 +2694,7 @@ class MainWindow(QMainWindow):
 
     def _banner_download(self, url: str) -> None:
         self.banner.hide()
-        self.url_edit.setText(url)
-        self.open_download_dialog()
+        self.start_get(url)
 
     def _on_title(self, title: str) -> None:
         self.lbl_title.setText(title)
@@ -2937,12 +2725,13 @@ class MainWindow(QMainWindow):
 
     def _set_display_sync(self, on: bool) -> None:
         self.settings.display_sync = on
-        self.settings.q.remove("play/display_sync_bad")
+        self.settings.q.remove(SYNC_BAD_KEY)
+        self.settings.q.remove(SYNC_STRIKES_KEY)
         self.player.set_display_sync(on)
         self.notify("화면 박자 맞춤을 켰습니다 (모니터 주사율에 맞춰 내보냄)" if on else "화면 박자 맞춤을 껐습니다")
 
     def _sync_known_bad(self) -> bool:
-        bad = str(self.settings.q.value("play/display_sync_bad", "") or "")
+        bad = str(self.settings.q.value(SYNC_BAD_KEY, "") or "")
         P = self.player
         if bad and P.gl_renderer and bad == P.gl_renderer and P.display_sync and not P.sync_fallback:
             P.fall_back_sync("이 컴퓨터에서 전에 맞지 않았음")
@@ -2975,16 +2764,31 @@ class MainWindow(QMainWindow):
         if w["t0"] is None:
             w["t0"], w["p0"] = time.monotonic(), pos
             return
+        if P.last_seek_at >= w["t0"] - 0.5 or pos < w["p0"]:
+            # 옮기거나 되감으면(한 곡 반복 포함) 재생 시간으로 속도를 알 수 없다 → 새로 잰다. v0.7.2 까지는 재생 직후
+            # 뒤로 옮기기만 해도 '느리다'고 보고 박자 맞춤을 꺼서 그 컴퓨터에서 계속 끊겨 보였다
+            w["t0"] = None
+            return
         wall = time.monotonic() - w["t0"]
         media = pos - w["p0"]
         speed = float(P.property("speed", 1.0) or 1.0)
+        if playback_too_slow(media / max(0.1, speed), wall) and not w.get("slow"):
+            # 한 번은 봐준다: 여는 순간(소리 장치 깨우기, 셰이더 준비)이나 잠깐 바쁜 때도 늦게 간다 → 새로 재서 또 느리면 끈다
+            w["slow"], w["t0"] = True, None
+            return
         why = P.check_display_sync(media / max(0.1, speed), wall)
         if why:
             self._sync_timer.stop()
-            self.settings.q.setValue("play/display_sync_bad", P.gl_renderer)   # 이 그래픽 카드는 다음부터 처음부터 끔
+            # 다른 프로그램 때문에 잠깐 바빴을 수도 있다 → 따로 켠 세 번에서 모두 안 맞았을 때만 다음부터 처음부터 끈다
+            strikes = int(self.settings.q.value(SYNC_STRIKES_KEY, 0) or 0) + 1
+            self.settings.q.setValue(SYNC_STRIKES_KEY, strikes)
+            if strikes >= 3:
+                self.settings.q.setValue(SYNC_BAD_KEY, P.gl_renderer)
             self.statusBar().showMessage(f"화면 박자 맞춤을 이 컴퓨터에서는 쓰지 않습니다 ({why})", 8000)
         elif wall >= 8.0:
             self._sync_timer.stop()                       # 8초 동안 문제없으면 이 영상은 감시 끝
+            if self.settings.q.value(SYNC_STRIKES_KEY, 0):
+                self.settings.q.remove(SYNC_STRIKES_KEY)
 
     def _set_hwdec_mode(self, mode: str) -> None:
         self.settings.hwdec_mode = mode
@@ -3000,6 +2804,11 @@ class MainWindow(QMainWindow):
 
     def _update_info(self) -> None:
         w, h = self.player.video_size
+        if self._hwdec and "av1" in self._codec.lower():      # 이 컴퓨터가 AV1 을 그래픽 카드로 푸는지 기억 (4K 유튜브 고르기)
+            ok = self._hwdec != "no"
+            if ok != self.resolver.hw_av1:
+                self.resolver.hw_av1 = ok
+                self.settings.q.setValue("hw/av1", ok)
         codec = self._codec.split(" ")[0].upper() if self._codec else ""
         hw = self._hwdec
         hw_txt = "소프트웨어 디코딩" if (not hw or hw == "no") else f"하드웨어 디코딩 ({hw})"
@@ -3018,30 +2827,92 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _c, t=r: self.open_target(t))
             self.m_recent.addAction(a)
 
-    # ------------------------------------------------------------------ 다운로드
-    def open_download_dialog(self) -> None:
-        url = self.url_edit.text().strip()
-        if not is_url(url):
-            url = ""
-        dlg = DownloadDialog(url, self.settings, self)
-        ok = dlg.exec() == QDialog.DialogCode.Accepted
-        req = dlg.request(self.ffmpeg, self.js_runtime) if ok else None
+    # ------------------------------------------------------------------ 받기
+    def show_get(self) -> None:
+        """받기 창을 펼치고 링크 칸으로. 입력칸이나 지금 재생에 유튜브 링크가 있으면 미리 채워 둔다."""
+        self.show_side("get")
+        text = self.url_edit.text().strip()
+        self.get_panel.focus_link(text if is_youtube_url(text) else "")
+
+    def open_get_settings(self) -> None:
+        dlg = GetSettingsDialog(self.settings, self)
+        old = self.settings.download_dir
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            dlg.apply()
+            self.get_panel.set_summary(settings_summary(self.settings))
+            if self.settings.download_dir != old:
+                self.library.set_extra_folders([self.settings.download_dir])
         dlg.deleteLater()   # 파이썬 함수가 끝날 때가 아니라 이벤트 루프에서 Qt 가 지우게
-        if req is None:
+
+    def _get_from_text(self, text: str) -> None:
+        """받기 창 입력칸: 영상 링크 · 재생목록 링크 · 링크 여러 개 · (링크가 아니면) 유튜브 검색."""
+        urls = [t for t in text.split() if is_url(t)]
+        if len(urls) > 1:
+            self._queue_add([(u, "") for u in urls], "링크")
             return
-        req.pot_cli = self.pot_cli
-        if not is_url(req.url):
-            QMessageBox.warning(self, APP_NAME, "유튜브 링크를 입력하세요.")
+        if not urls:
+            self.url_edit.setText(text)
+            self.search_youtube(text)
+            self.notify("링크가 아니라서 유튜브에서 찾습니다. 결과를 오른쪽 클릭하면 받을 수 있습니다", 5000)
             return
-        self.library.set_extra_folders([req.out_dir])
-        job = DownloadJob(req)
-        self.downloads.add_job(job)
-        self._show_dock(self.dock_downloads)
+        url = urls[0]
+        if is_playlist_url(url):
+            if not youtube_video_id(url):
+                self._add_playlist_source(url)
+                return
+            if "list=RD" not in url:           # RD… 는 유튜브가 자동으로 이어 붙인 믹스라 묻지 않는다
+                box = QMessageBox(self)
+                box.setWindowTitle("받기")
+                box.setText("재생목록 안에 있는 영상의 링크입니다. 무엇을 받을까요?")
+                b_one = box.addButton("이 영상만 받기", QMessageBox.ButtonRole.AcceptRole)
+                b_all = box.addButton("재생목록 연결하기", QMessageBox.ButtonRole.ActionRole)
+                box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+                box.setDefaultButton(b_one)
+                box.exec()
+                clicked = box.clickedButton()
+                box.deleteLater()
+                if clicked is b_all:
+                    self._add_playlist_source(url)
+                if clicked is not b_one:
+                    return
+        self.start_get(url)
+
+    def _download_request(self, url: str) -> DownloadRequest:
+        s = self.settings
+        return DownloadRequest(url=url, out_dir=s.download_dir, preset=s.download_preset,
+                               subtitles=s.download_subtitles, remove_sponsors=s.download_remove_sponsors,
+                               ffmpeg_path=self.ffmpeg, js_runtime=self.js_runtime, pot_cli=self.pot_cli)
+
+    def _see_get(self) -> tuple:
+        """알림에 붙일 '받기 창 보기' 단추 (이미 펼쳐져 있으면 없음)."""
+        return () if self.side_open() == "get" else ("받기 창 보기", lambda: self.show_side("get"))
+
+    def start_get(self, url: str) -> None:
+        """영상 하나를 받기 설정대로 바로 받기 시작한다."""
+        if self.get_panel.is_getting(url):
+            self.notify("이미 받고 있는 영상입니다", 3000, *self._see_get())
+            return
+        job = DownloadJob(self._download_request(url))
+        self.get_panel.add_job(job, retry=lambda: self.start_get(url))
+        if self.side_open() != "get":
+            self.notify("받기 시작했습니다", 5000, "받기 창 보기", lambda: self.show_side("get"),
+                        "받기 설정", self.open_get_settings)
+
+    def _on_job_finished(self, path: str) -> None:
+        if path:
+            self.library.rescan()
+
+    def _show_saved(self) -> None:
+        """받기 창 아래 '받은 영상 보러 가기'."""
+        self.library.clear_filters()
+        self.show_side("library")
+        self.library.reveal_saved()
 
     def _change_download_dir(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "다운로드 폴더", self.settings.download_dir)
+        d = QFileDialog.getExistingDirectory(self, "받은 영상·녹화·녹음을 저장할 폴더", self.settings.download_dir)
         if d:
             self.settings.download_dir = d
+            self.get_panel.set_summary(settings_summary(self.settings))
             self.library.set_extra_folders([d])
 
     # ------------------------------------------------------------------ 360도
@@ -3102,9 +2973,98 @@ class MainWindow(QMainWindow):
         self.notify("협찬 구간 자동 건너뛰기 " + ("켬" if on else "끔"))
 
     def _set_stream_height(self, h: int) -> None:
+        """유튜브 최대 화질 (0 = 자동)."""
         self.settings.stream_max_height = h
-        self.player.mpv["ytdl-format"] = f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best"
+        self._auto_cap = (0, 0.0)
+        self.resolver.auto = h == 0
+        self._apply_stream_height()
+        got = self._stream_height()
+        rate = self.settings.net_mbps
+        self.notify(f"유튜브 화질: {h}p 까지" if h else
+                    f"유튜브 화질: 자동 — 지금은 {got}p 까지"
+                    + (f" (잰 인터넷 속도 {rate:.0f}Mbps)" if rate else " (한 번 재생하면 속도를 재서 맞춥니다)"))
+
+    def _stream_height(self) -> int:
+        """지금 쓸 유튜브 최대 화질."""
+        h = self.settings.stream_max_height
+        if h:
+            return h
+        scr = self.screen() or QApplication.primaryScreen()
+        px = int(scr.size().height() * scr.devicePixelRatio()) if scr is not None else 1080
+        got = auto_height(self.settings.net_mbps, px)
+        # 자주 멈춰 낮춘 화질은 15분만 지킨다 (잠깐 느렸던 인터넷 때문에 하루 종일 낮은 화질로 보지 않게)
+        cap, since = getattr(self, "_auto_cap", (0, 0.0))
+        return min(got, cap) if cap and time.monotonic() - since < 900 else got
+
+    def _apply_stream_height(self) -> None:
+        h = self._stream_height()
+        self.player.set_prop("ytdl-format", f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best")
         self.resolver.max_height = h
+
+    # ------------------------------------------------------------------ 인터넷 속도에 맞추기 (유튜브 화질 '자동')
+    def _start_net_watch(self) -> None:
+        """유튜브를 틀면 처음 10초 동안 받는 속도를 재서 다음 영상의 화질을 정한다."""
+        self._net_samples: list[float] = []
+        self._stalls: list[float] = []
+        self._loaded_at = time.monotonic()
+        if not hasattr(self, "_net_timer"):
+            self._net_timer = QTimer(self)
+            self._net_timer.setInterval(1000)
+            self._net_timer.timeout.connect(self._net_tick)
+        if self._current_is_youtube:
+            self._net_timer.start()
+        else:
+            self._net_timer.stop()
+
+    def _net_tick(self) -> None:
+        self._net_samples.append(float(self.player.property("cache-speed", 0) or 0) * 8 / 1e6)
+        if len(self._net_samples) < 10 and self._current_is_youtube:
+            return
+        self._net_timer.stop()
+        # 버퍼가 차면 천천히 받으므로 평균이 아니라 가장 빨랐던 몇 초를 본다
+        best = sorted(self._net_samples)[-3:]
+        mbps = sum(best) / len(best)
+        if mbps > 0.3:
+            self.settings.net_mbps = blend_rate(self.settings.net_mbps, mbps)
+            if self.settings.stream_max_height == 0:
+                self._apply_stream_height()
+
+    def _count_stall(self) -> None:
+        """유튜브가 받느라 멈췄다. 90초 안에 두 번이면 (화질 '자동'일 때) 한 단계 낮은 화질로 이어서 재생한다."""
+        now = time.monotonic()
+        if not self._current_is_youtube or self.settings.stream_max_height != 0 \
+                or getattr(self, "_awaiting_resolve", False) or getattr(self, "_mpv_fallback", False) \
+                or now - getattr(self, "_loaded_at", now) < 5 or now - self.player.last_seek_at < 6:
+            return
+        self._stalls = [t for t in getattr(self, "_stalls", []) if now - t < 90] + [now]
+        if len(self._stalls) < 2:
+            return
+        self._stalls = []
+        h = lower_height(int(self.player.video_size[1] or self._stream_height()))
+        if not h:
+            return
+        self._auto_cap = (h, time.monotonic())
+        self._apply_stream_height()
+        self._lowering = h
+        self._awaiting_resolve = True
+        self.notify(f"인터넷이 느려 {h}p 로 바꿔 이어서 재생합니다", 6000)
+        self.resolver.resolve(self._current)
+
+    # ------------------------------------------------------------------ 재생 품질
+    def _set_quality(self, mode: str) -> None:
+        self.settings.play_quality = mode
+        if mode == "auto":                 # '자동'을 다시 고르면 처음부터 새로 잰다
+            self.player.quality_memory.clear()
+            self.settings.quality_memory = {}
+        self.player.set_quality(mode)
+        for m, a in self.a_quality.items():
+            a.setChecked(m == mode)
+        now = QUALITY_NAMES.get(self.player.quality_tier, "")
+        self.notify(f"재생 품질: 자동 — 이 컴퓨터에서는 '{now}'" if mode == "auto"
+                    else f"재생 품질: {QUALITY_NAMES[mode]}")
+
+    def _on_quality_judged(self, _gpu: str, _load: str, _tier: str, _cost: float) -> None:
+        self.settings.quality_memory = self.player.quality_memory
 
     # ------------------------------------------------------------------ 기타 동작
     def _set_volume(self, v: int) -> None:
@@ -3160,9 +3120,8 @@ class MainWindow(QMainWindow):
         if not tracks:
             self.notify("이 영상에는 자막이 없습니다")
             return
-        self.player.cycle_subtitles()
-        cur = self.player.property("sid", False)
-        if cur in (False, None, "no"):
+        cur = self.player.cycle_subtitles()
+        if not cur:
             self.notify("자막 끔")
         else:
             t = next((x for x in tracks if x.get("id") == cur), {})
@@ -3244,14 +3203,11 @@ class MainWindow(QMainWindow):
 
     def _set_level_meter(self, on: bool) -> None:
         """음악 화면 막대용 소리 크기 측정(astats). 음악 화면일 때만 켠다."""
-        try:
-            if on:
-                self.player.mpv.command("af", "add", "@cpviz:lavfi=[astats=metadata=1:reset=1:"
-                                                     "measure_perchannel=none:measure_overall=RMS_level]")
-            else:
-                self.player.mpv.command("af", "remove", "@cpviz")
-        except Exception:  # noqa: BLE001
-            pass
+        if on:
+            self.player.run(lambda m: m.command("af", "add", "@cpviz:lavfi=[astats=metadata=1:reset=1:"
+                                                "measure_perchannel=none:measure_overall=RMS_level]"), quiet=True)
+        else:
+            self.player.run(lambda m: m.command("af", "remove", "@cpviz"), quiet=True)
 
     def _audio_level_db(self) -> float | None:
         md = self.player.property("af-metadata/cpviz", None)
@@ -3281,10 +3237,7 @@ class MainWindow(QMainWindow):
         self.controls.set_audio_only(on)
         if getattr(self, "edge", None):
             self.edge.set_audio_only(on)
-        try:
-            self.player.mpv["vid"] = "no" if (on or self._media_audio) else "auto"
-        except Exception:  # noqa: BLE001
-            pass
+        self.player.set_prop("vid", "no" if (on or self._media_audio) else "auto")
         self._apply_music_mode()
         self.notify("소리만 재생합니다 (영상 끔). 창을 최소화해도 계속 들립니다" if on else "영상을 다시 켰습니다")
 
@@ -3307,11 +3260,7 @@ class MainWindow(QMainWindow):
 
     def _set_audio_device(self, name: str, desc: str) -> None:
         self.settings.audio_device = name
-        try:
-            self.player.mpv["audio-device"] = name
-        except Exception as e:  # noqa: BLE001
-            self.notify(f"소리 출력 장치를 바꾸지 못했습니다: {e}", 6000)
-            return
+        self.player.set_prop("audio-device", name)
         self.notify(f"소리 출력: {desc}")
 
     def register_default_player(self) -> None:
@@ -3328,7 +3277,7 @@ class MainWindow(QMainWindow):
                                     "ClassPlayer를 고른 뒤 '모두 변경…'을 누르세요. 그 확장자의 모든 파일이 ClassPlayer로 열립니다.")
 
     def _focus_search(self) -> None:
-        self._show_dock(self.dock_library)
+        self.show_side("library")
         self.library.focus_search()
 
     def _show_env(self) -> None:
@@ -3342,6 +3291,10 @@ class MainWindow(QMainWindow):
             f"그래픽: {P.gl_renderer or '?'}",
             f"영상 풀기 방식: {P.hwdec_mode} → {P.property('hwdec', '')}",
             f"하드웨어 디코딩: {hw}",
+            f"재생 품질: {QUALITY_NAMES.get(P.quality, P.quality)} → {QUALITY_NAMES.get(P.quality_tier, '?')}"
+            + (f" (한 장 그리는 데 {P.quality_cost:.1f}ms)" if P.quality_cost else ""),
+            f"유튜브 화질: {'자동 → ' if not self.settings.stream_max_height else ''}{self._stream_height()}p 까지"
+            + (f" (잰 인터넷 속도 {self.settings.net_mbps:.0f}Mbps)" if self.settings.net_mbps else ""),
         ]
         if self._current:
             vw, vh = P.video_size
@@ -3353,7 +3306,7 @@ class MainWindow(QMainWindow):
                 f"버린 프레임: {P.property('frame-drop-count', 0)} (디코더 {P.property('decoder-frame-drop-count', 0)}), "
                 f"늦게 그린 프레임: {P.property('vo-delayed-frame-count', 0)}",
                 f"하드웨어 디코딩 오류: {P.hwdec_errors}번",
-                "화면 박자: " + (f"맞춤 (모니터 {P.property('display-fps', 0) or 0:.0f}Hz, 실제 교체 "
+                "화면 박자: " + (f"맞춤 ({P.clock_name}, 모니터 {P.property('display-fps', 0) or 0:.0f}Hz, 실제 교체 "
                                  f"{P.property('estimated-display-fps', 0) or 0:.1f}Hz, 흔들림 "
                                  f"{P.property('vsync-jitter', 0) or 0:.2f}, 박자 놓친 프레임 "
                                  f"{P.property('mistimed-frame-count', 0)})" if P.display_sync and not P.sync_fallback
@@ -3378,7 +3331,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ 전체화면
     def toggle_fullscreen(self) -> None:
         if not self._fullscreen:
-            # 라이브러리·재생목록·다운로드 등 모든 도크를 숨기고 영상만 보이게 (떠 있는 도크 포함)
+            # 옆 창을 모두 숨기고 영상만 보이게 (떠 있는 도크 포함)
             self._dock_state = {d: d.isVisible() for d in self.findChildren(QDockWidget)}
             for d in self._dock_state:
                 d.hide()
@@ -3480,13 +3433,9 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ 자동 받기
     def _make_auto_job(self, item) -> DownloadJob:
-        s = self.settings
-        req = DownloadRequest(url=item.url, out_dir=s.download_dir, preset=s.download_preset,
-                              subtitles=s.download_subtitles, remove_sponsors=s.download_remove_sponsors,
-                              ffmpeg_path=self.ffmpeg, js_runtime=self.js_runtime, pot_cli=self.pot_cli)
-        job = DownloadJob(req)
-        job.display = "[자동] " + item.label()
-        self.downloads.add_job(job)       # 다운로드 창에 진행 표시 + 시작
+        job = DownloadJob(self._download_request(item.url))
+        job.display = item.label()
+        self.get_panel.add_job(job, item)       # 받기 창에 진행 표시 + 시작
         return job
 
     def _auto_wait_reason(self) -> str:
@@ -3509,12 +3458,12 @@ class MainWindow(QMainWindow):
         n = self.autodl_store.add_many(entries, source=source, playlist=playlist, replace_link=replace_link)
         skipped = len(entries) - n
         if n:
-            msg = f"받을 목록에 {n}개를 담았습니다" + (f" (이미 있는 {skipped}개 제외)" if skipped else "") + \
-                  (" · 앱이 켜져 있는 동안 차례로 받습니다" if self.autodl_store.enabled else " · 자동 받기가 꺼져 있습니다")
-            self.notify(msg, 5000, "목록 보기", lambda: self._show_dock(self.dock_autodl))
+            msg = f"받을 영상 {n}개를 담았습니다" + (f" (이미 있는 {skipped}개 제외)" if skipped else "") + \
+                  (" · 앱이 켜져 있는 동안 차례로 받습니다" if self.autodl_store.enabled else " · 차례대로 받기가 꺼져 있습니다")
+            self.notify(msg, 5000, *self._see_get())
             self.autodl.run_now()
         else:
-            self.notify("이미 받을 목록에 있는 영상입니다", 3000)
+            self.notify("이미 받기 창에 있는 영상입니다", 3000)
         return n
 
     def _queue_from_url_bar(self) -> None:
@@ -3527,19 +3476,6 @@ class MainWindow(QMainWindow):
             return
         title = self.lbl_title.text() if url == self._current else ""
         self._queue_add([(url, title)], "링크")
-
-    def _queue_link_dialog(self) -> None:
-        from PySide6.QtWidgets import QInputDialog
-        clip = QApplication.clipboard().text().strip()
-        url, ok = QInputDialog.getText(self, "받을 목록에 담기", "유튜브 영상 링크 (재생목록 링크면 '가져올 곳'에 추가합니다)",
-                                       text=clip if is_url(clip) else "")
-        url = url.strip()
-        if not ok or not url:
-            return
-        if is_playlist_url(url) and not youtube_video_id(url):
-            self._add_playlist_source(url)
-        elif is_url(url):
-            self._queue_add([(url, "")], "링크")
 
     def _queue_playlist_links(self, name: str) -> None:
         links = self.playlists.links(name)
@@ -3576,8 +3512,8 @@ class MainWindow(QMainWindow):
 
     def _fetch_first(self, src: Source) -> None:
         self._first_sources.add(id(src))
-        self._show_dock(self.dock_autodl)
-        self.autodl_panel.set_status(f"목록을 가져오는 중… — {src.describe()}")
+        self.show_side("get")
+        self.get_panel.set_status(f"목록을 가져오는 중… — {src.describe()}")
         self.autodl.fetch(src, first=True)
 
     def _on_source_fetched(self, src: Source, title: str, entries, err: str) -> None:
@@ -3594,7 +3530,7 @@ class MainWindow(QMainWindow):
                 src.playlist = self.playlists.unique_name(src.name) if not self.playlists.get(src.name) else src.name
         n = len(entries)
         box = QMessageBox(self)
-        box.setWindowTitle("자동 받기")
+        box.setWindowTitle("새 영상 알아서 받기")
         box.setText(f"‘{src.name}’에 영상이 {n}개 있습니다. 어떻게 할까요?")
         box.setInformativeText("앞으로 새로 추가되는 영상은 자동으로 확인해서 받습니다 (앱이 켜져 있을 때).")
         b_all = box.addButton(f"지금 있는 {n}개 모두 받기", QMessageBox.ButtonRole.AcceptRole)
@@ -3614,12 +3550,12 @@ class MainWindow(QMainWindow):
         if chosen:
             self._queue_add([(u, t) for _v, u, t in chosen], src.name, playlist=src.playlist)
         else:
-            self.notify(f"‘{src.name}’을(를) 가져올 곳에 추가했습니다. 새 영상이 생기면 받습니다", 5000)
+            self.notify(f"‘{src.name}’을(를) 연결했습니다. 새 영상이 생기면 받습니다", 5000)
 
     def _on_auto_item_finished(self, item) -> None:
         if item.status != "done" or not item.path:
             if item.status == "failed":
-                self.statusBar().showMessage(f"자동 받기 실패: {item.label()} — {item.error}", 8000)
+                self.statusBar().showMessage(f"받지 못했습니다: {item.label()} — {item.error}", 8000)
             return
         self.library.rescan()
         if item.playlist:
@@ -3629,30 +3565,7 @@ class MainWindow(QMainWindow):
             if not replaced and not self.playlists.has_target(item.playlist, item.path):
                 self.playlists.add(item.playlist, item.path, item.title)
         c = self.autodl_store.counts()
-        self.statusBar().showMessage(f"자동 받기 완료: {item.label()} · 남은 영상 {c['wait']}개", 6000)
-
-    TAB_TIPS = {
-        "라이브러리": "내 폴더의 영상·음악 목록 — 폴더 추가, 검색, 360°·미리 받기·녹화 골라 보기",
-        "재생목록": "수업 순서대로 영상을 모아 두고 차례로 재생",
-        "자동 받기": "담아 둔 유튜브 영상을 앱이 켜져 있는 동안 하나씩 차례로 받기",
-        "다운로드": "받는 중인 영상·녹화의 진행 상황",
-    }
-
-    def _apply_tab_tips(self) -> None:
-        """옆 창이 탭으로 묶이면 Qt 가 탭 막대를 새로 만들어서, 그때마다 설명을 다시 단다."""
-        from PySide6.QtWidgets import QTabBar
-        kind = self._source_text()[0] if hasattr(self, "_source") else ""
-        dot_tab = {"playlist": "재생목록", "library": "라이브러리"}.get(kind, "")
-        for tb in self.findChildren(QTabBar):
-            for i in range(tb.count()):
-                text = tb.tabText(i)
-                tip = self.TAB_TIPS.get(text)
-                if tip and tb.tabToolTip(i) != tip:
-                    tb.setTabToolTip(i, tip)
-                if text in ("재생목록", "라이브러리"):
-                    # 재생 중인 출처 탭 옆 점 (다른 탭을 보고 있어도 어디서 재생 중인지)
-                    tb.setTabIcon(i, _dot_icon("#f59e0b" if kind == "playlist" else "#60a5fa") if text == dot_tab
-                                  else QIcon())
+        self.statusBar().showMessage(f"받기 완료: {item.label()} · 남은 영상 {c['wait']}개", 6000)
 
     def _localize_tooltips(self) -> None:
         if sys.platform == "darwin":
@@ -3661,19 +3574,6 @@ class MainWindow(QMainWindow):
             t = w.toolTip()
             if t and ("⌘" in t or "⇧" in t):
                 w.setToolTip(bootstrap.keys(t))
-
-    def _show_dock(self, dock: QDockWidget) -> None:
-        """도크를 보이게 한다. 전체화면 중이면 지금은 숨긴 채로 두고 전체화면을 끝낼 때 보이게 한다."""
-        QTimer.singleShot(0, self._apply_tab_tips)
-        for key, d in getattr(self, "_left_docks", {}).items():
-            if d is dock:                       # 왼쪽 창은 옆 막대로 하나씩
-                self.show_side(key)
-                return
-        if self._fullscreen:
-            self._dock_state[dock] = True
-            return
-        dock.show()
-        dock.raise_()
 
     def _set_controls_overlay(self, on: bool) -> None:
         """전체화면용 컨트롤바 모양 전환.
@@ -3847,7 +3747,7 @@ class MainWindow(QMainWindow):
         if self._explorer is not None:
             self._explorer.quit_hidden()     # 숨어 있는 탐색기는 함께 끝냄 (보이는 탐색기는 그대로)
         self.autodl.shutdown()
-        self.downloads.cancel_all()
+        self.get_panel.cancel_all()
         self.settings.library_folders = self.library.folders
         self.player.shutdown()
         super().closeEvent(e)
@@ -3924,10 +3824,11 @@ def main() -> None:
         sys.exit(explorer_main(sys.argv[1:]))
     bootstrap.setup_library_paths()
     bootstrap.trust_os_certificates()
+    sys.setswitchinterval(0.001)     # 다른 스레드(화면 박자·영상 알림)가 기다리는 시간을 5ms → 1ms 로
     fmt = QSurfaceFormat()
     fmt.setVersion(3, 3)
     fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
-    fmt.setSwapInterval(1)
+    fmt.setSwapInterval(swap_interval())
     QSurfaceFormat.setDefaultFormat(fmt)
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
@@ -4023,7 +3924,12 @@ def _run_selftest(app: QApplication, win: "MainWindow", target: str) -> None:
         # 드라이브 방식(cpcloud://, 앱 조각 받기)으로도 같은 파일이 열리는지 — 윈도우 libmpv 의 스트림 콜백 확인
         info["sync"] = {"video-sync": p.property("video-sync"), "display-fps": p.property("display-fps"),
                         "estimated": p.property("estimated-display-fps"), "jitter": p.property("vsync-jitter"),
-                        "fallback": p.sync_fallback, "on": p.display_sync, "gl": p.gl_renderer}
+                        "fallback": p.sync_fallback, "on": p.display_sync, "gl": p.gl_renderer,
+                        "clock": p.clock_name, "clock_running": bool(p._clock is not None and p._clock.running),
+                        "clock_hz": round(p._clock.rate(), 2) if p._clock is not None else 0,
+                        "repeat_skipped": p.repeat_skipped}
+        info["quality"] = {"mode": p.quality, "tier": p.quality_tier, "cost_ms": round(p.quality_cost, 2),
+                           "scale": p.property("scale"), "yt_height": win._stream_height()}
         info["current"] = win._current
         # 소리가 실제로 나오는지 (2026-12-19 '유튜브 소리 안 나옴' 신고 대응)
         info["audio"] = {"codec": p.property("audio-codec-name"), "aid": p.property("aid"),

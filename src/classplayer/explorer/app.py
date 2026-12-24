@@ -31,6 +31,7 @@ def _cache_root() -> Path:
 def main(argv: list[str]) -> int:
     from classplayer import bootstrap, ipc
     from classplayer.explorer.core import parse_args
+    from classplayer.player.vsync import swap_interval
     args = parse_args(argv)
     bootstrap.setup_library_paths()
 
@@ -41,7 +42,7 @@ def main(argv: list[str]) -> int:
     fmt = QSurfaceFormat()                    # Space 미리보기(mpv)용 — 플레이어와 같은 설정
     fmt.setVersion(3, 3)
     fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
-    fmt.setSwapInterval(1)
+    fmt.setSwapInterval(swap_interval())
     QSurfaceFormat.setDefaultFormat(fmt)
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication([sys.argv[0]])

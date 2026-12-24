@@ -244,6 +244,22 @@ class PlaylistStore(QObject):
             return j
         return idx
 
+    def move_to(self, name: str, src: int, dst: int) -> int:
+        """src 번째를 dst 번째 자리로 옮긴다 (끌어서 순서 바꾸기). 재생 중인 영상은 계속 따라간다."""
+        p = self.get(name)
+        if not p or not 0 <= src < len(p.items):
+            return src
+        dst = max(0, min(dst, len(p.items) - 1))
+        if dst == src:
+            return src
+        playing = p.items[self.index] if self.active == name and 0 <= self.index < len(p.items) else None
+        p.items.insert(dst, p.items.pop(src))
+        if playing is not None:
+            self.index = next(i for i, it in enumerate(p.items) if it is playing)
+        self._order = []
+        self._touch()
+        return dst
+
     # ------------------------------------------------------------------ 재생 순서
     def start(self, name: str, idx: int = 0) -> PlaylistItem | None:
         p = self.get(name)

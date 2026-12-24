@@ -103,7 +103,7 @@ class EdgePanel(QWidget):
 
         self.title = QLabel("열린 영상 없음", self.frame)
         self.title.setStyleSheet("color:#e7e8ec; font-weight:700; font-size:12.5px;")
-        self.src = QLabel("", self.frame)          # 출처: 재생목록(앰버) / 라이브러리(파랑)
+        self.src = QLabel("", self.frame)          # 출처: 재생목록(앰버) / 내 영상(파랑)
         self.src.hide()
         self.time = QLabel("", self.frame)
         self.time.setStyleSheet("color:#8b8e99; font-size:11.5px;")
@@ -432,14 +432,14 @@ class EdgePanel(QWidget):
             self.src.show()
 
     def set_nav(self, source: str) -> None:
-        """이전·다음: 재생목록이면 목록 순서, 라이브러리면 보이는 목록 순서, 아니면 꺼짐(흐리게)."""
+        """이전·다음: 재생목록이면 목록 순서, 내 영상이면 보이는 목록 순서, 아니면 꺼짐(흐리게)."""
         on = source in ("playlist", "library")
-        where = {"playlist": "재생목록", "library": "라이브러리 목록"}.get(source, "")
+        where = {"playlist": "재생목록", "library": "내 영상 목록"}.get(source, "")
         for b, word, key, name in ((self.b_prev, "이전", "P", "prev"), (self.b_next, "다음", "N", "next")):
             b.setEnabled(on)
             b.setIcon(icons.icon(name, ICON if on else "#4a4c56"))
             b.setToolTip(f"{where}의 {word} 영상 ({key})" if on else
-                         f"{word} 영상 — 재생목록이나 라이브러리에서 재생할 때 쓸 수 있어요")
+                         f"{word} 영상 — 재생목록이나 내 영상에서 재생할 때 쓸 수 있어요")
 
     def close_all(self) -> None:
         self._timer.stop()

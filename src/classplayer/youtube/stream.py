@@ -241,6 +241,8 @@ class StreamResolver(QObject):
         self.js_runtime = js_runtime
         self.js_runtime_path = js_runtime_path
         self.max_height = max_height
+        self.auto = False            # 화질 '자동': 저장해 둔 주소가 조금 낮은 화질이어도 바로 연다
+        self.hw_av1 = False          # 이 컴퓨터의 그래픽 카드가 AV1 을 푸는지 (모르면 1080p 보다 큰 화질은 VP9 을 고름)
         self._gen = 0
         self._lock = threading.Lock()
         self._cache: dict[tuple[str, int], tuple[float, ResolvedStream]] = {}
@@ -282,23 +284,30 @@ class StreamResolver(QObject):
         return f"{key[1]}|{key[0]}"
 
     def cached(self, url: str) -> ResolvedStream | None:
-        key = (url, int(self.max_height))
-        with self._lock:
-            hit = self._cache.get(key)
-        if hit and time.time() - hit[0] < CACHE_SECONDS:
-            return hit[1]
-        rs = self._disk.get(self._dkey(key))
-        if rs is not None:
+        top = int(self.max_height)
+        heights = [top]
+        if self.auto:                # 수업 전에 1080p 로 열어 둔 영상은 자동 화질이 올라간 뒤에도 기다림 없이 바로
+            heights += [h for h in (1440, 1080) if h < top]
+        for h in heights:
+            key = (url, h)
             with self._lock:
-                self._cache[key] = (time.time(), rs)
-        return rs
+                hit = self._cache.get(key)
+            if hit and time.time() - hit[0] < CACHE_SECONDS:
+                return hit[1]
+            rs = self._disk.get(self._dkey(key))
+            if rs is not None:
+                with self._lock:
+                    self._cache[key] = (time.time(), rs)
+                return rs
+        return None
 
     def forget(self, url: str) -> None:
         """저장해 둔 주소가 안 열릴 때(네트워크가 바뀌어 거절 등) 버린다."""
-        key = (url, int(self.max_height))
-        with self._lock:
-            self._cache.pop(key, None)
-        self._disk.drop(self._dkey(key))
+        for h in {int(self.max_height), 1440, 1080} if self.auto else {int(self.max_height)}:
+            key = (url, h)
+            with self._lock:
+                self._cache.pop(key, None)
+            self._disk.drop(self._dkey(key))
 
     def prefetch(self, url: str) -> None:
         """복사·붙여넣기 순간 미리 풀어 둔다. 결과는 캐시에만 넣고 화면에는 아무것도 하지 않는다."""
@@ -421,6 +430,9 @@ class StreamResolver(QObject):
             # 느린 네트워크에서 한없이 기다리지 않게: 15초 안에 응답이 없으면 실패로 보고 다른 방법으로 연다
             "socket_timeout": 15, "extractor_retries": 2,
         }
+        if h > 1080 and not self.hw_av1:
+            # 1440p·4K 를 AV1 로 받으면 그래픽 카드가 못 푸는 컴퓨터가 많아 끊긴다 → 대부분 푸는 VP9 을 먼저
+            opts["format_sort"] = ["res", "fps", "vcodec:vp9.2"]
         if self.js_runtime:
             opts["js_runtimes"] = {self.js_runtime: {"path": self.js_runtime_path}}
         ea: dict[str, Any] = {}

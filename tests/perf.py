@@ -13,6 +13,7 @@ from PySide6.QtGui import QSurfaceFormat  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from classplayer.app import MainWindow  # noqa: E402
+from classplayer.player.vsync import swap_interval  # noqa: E402
 
 video, out = sys.argv[1], Path(sys.argv[2])
 secs = float(sys.argv[3]) if len(sys.argv) > 3 else 6.0
@@ -21,6 +22,7 @@ out.mkdir(parents=True, exist_ok=True)
 fmt = QSurfaceFormat()
 fmt.setVersion(3, 3)
 fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+fmt.setSwapInterval(swap_interval())      # 앱(main)과 같은 조건
 QSurfaceFormat.setDefaultFormat(fmt)
 QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
 app = QApplication(sys.argv)

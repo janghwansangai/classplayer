@@ -60,6 +60,16 @@ _PATHS: dict[str, str] = {
                 '<rect x="13" y="11" width="4" height="3.2" rx=".6" fill="C" stroke="none"/>'
                 '<rect x="7" y="15.4" width="4" height="2.2" rx=".6" fill="C" stroke="none"/>'
                 '<rect x="13" y="15.4" width="4" height="2.2" rx=".6" fill="C" stroke="none"/>',
+    # 옆 창 (시안 A): 담김 표시, 섞기, 거르기, 닫기, 꺾쇠, 하트
+    "check": '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    "shuffle": '<path d="M3 6h3c5 0 7 12 12 12h3M3 18h3c1.8 0 3.2-1.5 4.4-3.5M13.6 9.5C14.8 7.500 16.2 6 18 6h3"/>'
+               '<path d="M18.5 3.5L21 6l-2.5 2.5M18.5 15.5L21 18l-2.5 2.5"/>',
+    "filter": '<path d="M4 6h16M7 12h10M10 18h4"/>',
+    "close": '<path d="M6 6l12 12M18 6L6 18"/>',
+    "chevright": '<path d="M9 5l7 7-7 7"/>',
+    "chevdown": '<path d="M5 9l7 7 7-7"/>',
+    "heart": '<path d="M12 20s-7.500-4.700-7.500-10.200A4.300 4.300 0 0 1 12 7.200a4.300 4.300 0 0 1 7.500 2.600C19.500 15.300 12 20 12 20z"/>',
+    "down": '<path d="M12 5v14M6 13l6 6 6-6"/>',
     "left": '<path d="M19 12H5M11 6l-6 6 6 6"/>',
     "right": '<path d="M5 12h14M13 6l6 6-6 6"/>',
     "up": '<path d="M12 19V5M6 11l6-6 6 6"/>',

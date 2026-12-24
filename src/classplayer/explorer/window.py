@@ -600,10 +600,10 @@ class ExplorerWindow(QMainWindow):
         place("다운로드", _std(QStandardPaths.StandardLocation.DownloadLocation), "download")
         place("동영상", _std(QStandardPaths.StandardLocation.MoviesLocation), "film")
         place("문서", _std(QStandardPaths.StandardLocation.DocumentsLocation))
-        place("ClassPlayer 저장 폴더", self.settings.download_dir, "library", "미리 받기·녹화가 저장되는 폴더")
+        place("ClassPlayer 저장 폴더", self.settings.download_dir, "library", "받은 영상·녹화·녹음이 저장되는 폴더")
         libs = [p for p in self.settings.library_folders if os.path.isdir(p)]
         if libs:
-            head("라이브러리 폴더")
+            head("내 영상 폴더")
             for p in libs:
                 place(os.path.basename(p.rstrip("\\/")) or p, p)
         rec = q.value("explorer/recent", []) or []

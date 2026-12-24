@@ -190,7 +190,7 @@ class ControlBar(QWidget):
         self.btn_play.setIconSize(QSize(20, 20))
         self.btn_play.setIcon(icons.icon("play", "#1b1206"))
         self.btn_play.clicked.connect(self.play_clicked)
-        # 시안 A: 지금 재생의 출처 배지 (재생목록 = 앰버, 라이브러리 = 파랑). 누르면 그 목록의 재생 중인 줄로
+        # 시안 A: 지금 재생의 출처 배지 (재생목록 = 앰버, 내 영상 = 파랑). 누르면 그 목록의 재생 중인 줄로
         self.src_badge = QToolButton(self)
         self.src_badge.setObjectName("srcbadge")
         self.src_badge.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -449,13 +449,13 @@ class ControlBar(QWidget):
         self.src_badge.show()
 
     def set_nav(self, source: str) -> None:
-        """이전·다음 버튼: 재생목록이면 목록 순서, 라이브러리면 보이는 목록 순서, 아니면 꺼짐."""
+        """이전·다음 버튼: 재생목록이면 목록 순서, 내 영상이면 보이는 목록 순서, 아니면 꺼짐."""
         on = source in ("playlist", "library")
-        where = {"playlist": "재생목록", "library": "라이브러리 목록"}.get(source, "")
+        where = {"playlist": "재생목록", "library": "내 영상 목록"}.get(source, "")
         for b, word, key in ((self.btn_prev, "이전", "P"), (self.btn_next, "다음", "N")):
             b.setEnabled(on)
             b.setToolTip(f"{where}의 {word} 영상 ({key})" if on else
-                         f"{word} 영상 — 재생목록이나 라이브러리에서 재생할 때 쓸 수 있어요")
+                         f"{word} 영상 — 재생목록이나 내 영상에서 재생할 때 쓸 수 있어요")
 
     REPEAT_TIPS = {
         "off": "반복 안 함 — 누르면 '한 곡 반복' (⌘T)",

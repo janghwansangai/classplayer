@@ -8,7 +8,7 @@ AMBER = "#f59e0b"
 AMBER_HOVER = "#fbbf24"
 AMBER_DIM = "#3b2f12"
 BG = "#141518"          # 창 바탕
-PANEL = "#17181c"       # 라이브러리·컨트롤
+PANEL = "#17181c"       # 옆 창·컨트롤
 TOP = "#1b1c21"         # 위쪽 막대
 FIELD = "#101114"       # 입력칸
 RAISED = "#26272e"      # 버튼
@@ -37,14 +37,14 @@ QStatusBar QLabel {{ color: {MUTED}; }}
 QLabel#muted {{ color: {MUTED}; }}
 
 /* 상단 링크 줄 */
-QWidget#urlbar {{ background: {TOP}; border-bottom: 1px solid {LINE}; }}
+QWidget#urlbar {{ background: {TOP}; }}
 QLabel#brand {{ color: {TEXT}; font-weight: 700; font-size: 14px; }}
 QLineEdit, QPlainTextEdit, QTextEdit, QTimeEdit, QSpinBox, QDoubleSpinBox {{
     background: {FIELD}; border: 1px solid {LINE}; border-radius: 9px; padding: 0 10px; min-height: 30px;
     color: {TEXT}; selection-background-color: {AMBER}; selection-color: #1b1206; }}
 QPlainTextEdit, QTextEdit {{ padding: 6px; }}
 QLineEdit:focus, QTimeEdit:focus, QSpinBox:focus {{ border-color: {AMBER}; }}
-QLineEdit#url {{ border-radius: 10px; padding: 0 12px; min-height: 34px; }}
+QLineEdit#url {{ border-radius: 10px; padding: 0 10px 0 4px; min-height: 34px; }}
 QPushButton {{ border: none; border-radius: 10px; min-height: 34px; padding: 0 14px; background: {RAISED};
                color: {TEXT}; font-weight: 600; }}
 QPushButton:hover {{ background: #30313a; }}
@@ -83,16 +83,37 @@ QScrollBar::handle:horizontal {{ background: {LINE2}; border-radius: 4px; min-wi
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
-/* 라이브러리 */
-QDockWidget {{ color: {MUTED}; titlebar-close-icon: none; titlebar-normal-icon: none; }}
-QDockWidget::title {{ background: {PANEL}; padding: 10px 14px 6px; font-weight: 600; font-size: 12px; }}
-QWidget#library, QWidget#downloads {{ background: {PANEL}; }}
-QWidget#library QListWidget {{ background: transparent; border: none; outline: 0; }}
-QWidget#library QListWidget::item {{ border-radius: 10px; padding: 6px; margin: 2px 0; }}
-QWidget#library QListWidget::item:selected {{ background: {RAISED}; border: 1px solid {LINE2}; color: {TEXT}; }}
-QWidget#library QListWidget::item:hover {{ background: #1f2026; }}
-QWidget#library QToolButton {{ border: none; border-radius: 8px; background: {RAISED}; min-width: 28px; min-height: 28px; }}
-QWidget#library QToolButton:hover {{ background: #30313a; }}
+/* 옆 창 (시안 A): 이름표 막대 + 받기 · 내 영상 · 재생목록 공통 틀 */
+QToolBar#siderail {{ background: {PANEL}; border: none; border-right: 1px solid {LINE}; padding: 8px 6px; spacing: 6px; }}
+QToolButton#railbtn {{ border: none; border-radius: 10px; min-width: 72px; max-width: 72px; min-height: 62px;
+                       max-height: 62px; padding: 0; margin: 0 0 4px 0; background: transparent; }}
+QToolButton#railbtn:hover {{ background: #202127; }}
+QToolButton#railbtn:checked {{ background: {AMBER_DIM}; }}
+QToolBar#topbar {{ background: {TOP}; border: none; border-bottom: 1px solid {LINE}; padding: 0; margin: 0; spacing: 0; }}
+QLineEdit#lead {{ padding: 0 6px 0 2px; min-height: 32px; }}
+QMainWindow::separator {{ background: {LINE}; width: 1px; height: 1px; }}
+QMainWindow::separator:hover {{ background: {AMBER}; }}
+QWidget#sidepanel {{ background: {PANEL}; }}
+QLabel#paneltitle {{ font-size: 18px; font-weight: 700; }}
+QLabel#paneldesc {{ color: {MUTED}; font-size: 12.5px; }}
+QLabel#sect {{ font-weight: 700; }}
+QListWidget#rows {{ background: transparent; border: none; outline: 0; }}
+QPushButton#outline {{ background: transparent; border: 1px solid {LINE2}; min-height: 32px; border-radius: 9px; padding: 0 12px; }}
+QPushButton#outline:hover {{ background: {RAISED}; }}
+QPushButton#outlinesmall {{ background: transparent; border: 1px solid {LINE2}; min-height: 26px; border-radius: 8px;
+                            padding: 0 9px; font-size: 12px; }}
+QPushButton#outlinesmall:hover {{ background: {RAISED}; }}
+QPushButton#picker {{ background: transparent; border: 1px solid {LINE2}; border-radius: 9px; }}
+QPushButton#picker:hover {{ background: {RAISED}; }}
+QPushButton#panelnext {{ background: #202127; border-radius: 9px; }}
+QPushButton#panelnext:hover {{ background: #2a2c34; }}
+QPushButton#mini {{ min-height: 24px; padding: 0 10px; border-radius: 7px; font-size: 12px; background: {RAISED}; }}
+QPushButton#mini:hover {{ background: #30313a; }}
+QToolButton#iconbtn {{ border: none; border-radius: 8px; min-width: 32px; min-height: 32px; background: transparent; }}
+QToolButton#iconbtn:hover {{ background: {RAISED}; }}
+QToolButton#iconbtn:checked {{ background: {AMBER_DIM}; }}
+QFrame#filterstrip {{ background: {AMBER_DIM}; border-radius: 8px; }}
+QFrame#filterstrip QLabel {{ color: {AMBER_HOVER}; }}
 
 /* 하단 컨트롤 */
 QWidget#controls {{ background: {PANEL}; border-top: 1px solid {LINE}; }}
@@ -137,10 +158,6 @@ QListWidget#searchlist {{ background: transparent; border: none; outline: 0; }}
 QListWidget#searchlist::item {{ border-radius: 10px; padding: 4px 6px; color: {TEXT}; }}
 QListWidget#searchlist::item:hover {{ background: #24252c; }}
 QListWidget#searchlist::item:selected {{ background: {AMBER_DIM}; color: {TEXT}; }}
-QToolBar#siderail {{ background: {TOP}; border: none; border-right: 1px solid {LINE}; padding: 8px 5px; spacing: 6px; }}
-QToolBar#siderail QToolButton {{ border: none; border-radius: 10px; min-width: 40px; min-height: 40px; background: transparent; }}
-QToolBar#siderail QToolButton:hover {{ background: {RAISED}; }}
-QToolBar#siderail QToolButton:checked {{ background: {AMBER_DIM}; }}
 QFrame#banner {{ background: #221c0e; border-bottom: 1px solid #4a3a12; }}
 QFrame#banner QLabel {{ color: {AMBER_HOVER}; }}
 """

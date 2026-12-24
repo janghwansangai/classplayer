@@ -17,6 +17,7 @@ from PySide6.QtGui import QSurfaceFormat  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from classplayer.app import MainWindow  # noqa: E402
+from classplayer.player.vsync import swap_interval  # noqa: E402
 
 video = sys.argv[1]
 out = Path(sys.argv[2])
@@ -27,6 +28,7 @@ stereo = sys.argv[4] if len(sys.argv) > 4 else "mono"
 fmt = QSurfaceFormat()
 fmt.setVersion(3, 3)
 fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+fmt.setSwapInterval(swap_interval())      # 앱(main)과 같은 조건
 QSurfaceFormat.setDefaultFormat(fmt)
 QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
 app = QApplication(sys.argv)

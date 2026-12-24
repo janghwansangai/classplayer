@@ -29,8 +29,8 @@ ClassPlayer 는 아래 오픈소스 소프트웨어를 함께 담아 배포합�
 | Qt 6 / PySide6 | 6.12.0 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | 화면(창·버튼) 그리기 | https://code.qt.io/cgit/pyside/pyside-setup.git/ | LGPL-3.0.txt |
 | Shiboken6 | 6.12.0 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | PySide6 연결 | https://code.qt.io/cgit/pyside/pyside-setup.git/ | LGPL-3.0.txt |
 | python-mpv | 1.0.8 | GNU General Public License v2 or later (GPLv2+) / GNU Lesser General Public License v2 or later (LGPLv2+) | mpv 재생 엔진 연결 | https://github.com/jaseg/python-mpv | python-mpv-LICENSE.GPL, python-mpv-LICENSE.LGPL |
-| yt-dlp | 2026.10.26 | Unlicense | 유튜브 주소 풀기·내려받기 | https://github.com/yt-dlp/yt-dlp | yt-dlp-LICENSE.txt |
-| yt-dlp-ejs | 0.8.0 | Unlicense AND MIT AND ISC | 유튜브 JS 계산 도우미 | https://github.com/yt-dlp/ejs | yt-dlp-ejs-LICENSE.txt |
+| yt-dlp | 2026.12.12 | Unlicense | 유튜브 주소 풀기·내려받기 | https://github.com/yt-dlp/yt-dlp | yt-dlp-LICENSE.txt |
+| yt-dlp-ejs | 0.9.0 | Unlicense AND MIT AND ISC | 유튜브 JS 계산 도우미 | https://github.com/yt-dlp/ejs | yt-dlp-ejs-LICENSE.txt |
 | mutagen | 1.48.1 | GPL-2.0-or-later | 음악 파일 정보(yt-dlp) | https://github.com/quodlibet/mutagen | mutagen-COPYING.txt |
 | PyOpenGL | 3.1.10 | BSD License | 360도 화면 그리기 | https://github.com/mcfletch/pyopengl | - |
 | curl_cffi | 0.17.0 | MIT | 유튜브 접속(브라우저 흉내) | https://github.com/lexiforest/curl_cffi | curl_cffi-LICENSE.txt |

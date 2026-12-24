@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>옆 창 시안 3개</title>
+<style>
+  :root { --bg:#141518; --panel:#17181c; --top:#1b1c21; --field:#101114; --raised:#26272e; --line:#2a2b31; --line2:#3a3b44;
+          --text:#e7e8ec; --muted:#9a9daa; --amber:#f59e0b; --amber2:#fbbf24; --dim:#3b2f12; --ink:#1b1206; --blue:#6aa9ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#0b0c0e; color:var(--text); font:14px/1.5 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif; word-break:keep-all; }
+  button { font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; text-align:left; }
+  button:focus-visible { outline:2px solid var(--amber2); outline-offset:2px; }
+  svg.i { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .page { max-width:1244px; margin:0 auto; padding:36px 20px 72px; }
+  h1 { font-size:28px; line-height:1.25; margin:0 0 8px; }
+  .lead { max-width:760px; color:#b9bcc8; font-size:15px; margin:0; }
+  .jump { display:flex; gap:8px; flex-wrap:wrap; margin:20px 0 0; }
+  .jump a { color:var(--text); text-decoration:none; border:1px solid var(--line2); border-radius:8px; padding:7px 14px; }
+  .jump a:hover { border-color:var(--amber); color:var(--amber2); }
+  section { margin-top:64px; scroll-margin-top:16px; }
+  section > h2 { font-size:22px; margin:0 0 4px; }
+  section > .idea { color:#b9bcc8; font-size:15px; margin:0 0 16px; max-width:800px; }
+  .notes { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:8px 32px; margin:16px 0 0; color:#b9bcc8; }
+  .notes b { color:var(--text); display:block; }
+
+  /* 앱 창 */
+  .scroll { overflow-x:auto; border-radius:12px; }
+  .app { width:1204px; height:720px; background:var(--bg); border:1px solid var(--line2); border-radius:12px; overflow:hidden; display:flex; flex-direction:column; position:relative; font-size:13px; }
+  .bar { height:52px; flex:none; background:var(--top); border-bottom:1px solid var(--line); display:flex; align-items:center; gap:10px; padding:0 14px; }
+  .logo { width:26px; height:26px; border-radius:7px; background:var(--amber); color:var(--ink); display:grid; place-items:center; }
+  .logo svg { width:14px; height:14px; }
+  .bar b { font-size:14px; margin-right:6px; }
+  .in { height:34px; border:1px solid var(--line2); background:var(--field); border-radius:8px; color:#8b8e99; display:flex; align-items:center; gap:8px; padding:0 10px; min-width:0; flex:1; white-space:nowrap; overflow:hidden; }
+  .in svg { width:15px; height:15px; }
+  .btn { height:34px; border-radius:8px; background:var(--raised); padding:0 13px; display:inline-flex; align-items:center; justify-content:center; gap:7px; white-space:nowrap; font-weight:600; flex:none; }
+  .btn:hover { background:#32343d; }
+  .btn svg { width:16px; height:16px; }
+  .btn.p { background:var(--amber); color:var(--ink); } .btn.p:hover { background:var(--amber2); }
+  .btn.o { background:none; box-shadow:inset 0 0 0 1px var(--line2); } .btn.o:hover { background:var(--raised); }
+  .btn.s { height:28px; padding:0 10px; font-size:12.5px; }
+  .ib { width:30px; height:30px; border-radius:8px; display:grid; place-items:center; color:var(--muted); flex:none; }
+  .ib:hover { background:var(--raised); color:var(--text); } .ib.on { color:var(--amber2); }
+  .mid { flex:1; display:flex; min-height:0; }
+  .stage { flex:1; min-width:0; display:flex; flex-direction:column; background:#000; }
+  .video { flex:1; min-height:0; overflow:hidden; display:grid; place-items:center; }
+  .video svg { width:100%; height:100%; display:block; }
+  .ctl { height:74px; flex:none; background:var(--panel); border-top:1px solid var(--line); padding:9px 14px; }
+  .seek { display:flex; align-items:center; gap:10px; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .seek i { flex:1; height:4px; border-radius:2px; background:linear-gradient(90deg,var(--amber) 34%,#3a3b44 34%); }
+  .ctl .r { display:flex; align-items:center; gap:4px; margin-top:4px; }
+  .ctl .r span { flex:1; }
+
+  /* 목록 공통 */
+  .pt { font-size:18px; font-weight:700; line-height:1.3; }
+  .pd { color:var(--muted); font-size:13px; line-height:1.5; margin:2px 0 12px; }
+  .sh { display:flex; align-items:center; gap:8px; font-weight:700; margin:16px 0 6px; }
+  .sh em { font-style:normal; color:var(--muted); font-weight:400; } .sh .sp { flex:1; }
+  .v { display:flex; align-items:center; gap:10px; padding:5px 6px; border-radius:8px; width:100%; min-height:48px; }
+  .v:hover { background:#202127; }
+  .th { width:68px; height:38px; border-radius:6px; overflow:hidden; flex:none; position:relative; } .th svg { width:100%; height:100%; display:block; }
+  .th u { position:absolute; right:3px; bottom:3px; font-size:10.5px; line-height:1; background:rgba(0,0,0,.72); border-radius:3px; padding:2px 3px; text-decoration:none; color:#fff; }
+  .n { flex:1; min-width:0; } .n p { margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .n small { color:var(--muted); font-size:12px; }
+  .num { width:18px; text-align:center; color:var(--muted); font-variant-numeric:tabular-nums; flex:none; }
+  .now { background:var(--dim); } .now:hover { background:#46380f; } .now .num, .now .n p { color:var(--amber2); }
+  .add { opacity:.9; }
+  .add.done { color:var(--amber2); }
+  .pg { height:4px; border-radius:2px; background:#33343c; margin-top:5px; overflow:hidden; } .pg i { display:block; height:100%; background:var(--amber); }
+  .fl { display:flex; align-items:center; gap:8px; padding:6px; border-radius:8px; width:100%; } .fl:hover { background:#202127; }
+  .fl svg { color:var(--muted); } .fl em { font-style:normal; color:var(--muted); margin-left:auto; }
+  .sw { width:34px; height:20px; border-radius:10px; background:#3a3b44; position:relative; flex:none; } .sw::after { content:""; position:absolute; width:16px; height:16px; border-radius:50%; background:#fff; top:2px; left:2px; }
+  .sw.on { background:var(--amber); } .sw.on::after { left:16px; }
+  .go { display:flex; align-items:center; gap:8px; width:100%; padding:11px 12px; margin-top:12px; border-radius:8px; background:#202127; font-weight:600; } .go:hover { background:#2a2c34; } .go svg { margin-left:auto; color:var(--amber2); }
+  .body { flex:1; min-height:0; overflow:auto; scrollbar-width:thin; scrollbar-color:#3a3b44 transparent; }
+  .toast { position:absolute; left:50%; bottom:92px; transform:translate(-50%,8px); background:#26272e; border:1px solid var(--line2); border-radius:8px; padding:9px 16px; opacity:0; pointer-events:none; transition:opacity .18s, transform .18s; white-space:nowrap; } .toast.on { opacity:1; transform:translate(-50%,0); }
+  .menu { position:absolute; background:#1d1e24; border:1px solid var(--line2); border-radius:8px; padding:5px; width:190px; z-index:5; box-shadow:0 14px 34px rgba(0,0,0,.5); } .menu button { display:block; width:100%; padding:6px 10px; border-radius:6px; } .menu button:hover { background:var(--dim); color:var(--amber2); }
+
+  /* A: 이름표 막대 */
+  .railA { width:84px; flex:none; background:var(--panel); border-right:1px solid var(--line); padding:8px 6px; display:flex; flex-direction:column; gap:4px; }
+  .railA button { height:68px; border-radius:10px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px; color:var(--muted); font-size:13px; font-weight:600; position:relative; }
+  .railA svg { width:23px; height:23px; } .railA button:hover { background:#202127; color:var(--text); }
+  .railA button.on { background:var(--dim); color:var(--amber2); }
+  .railA u { position:absolute; top:6px; right:9px; min-width:17px; height:17px; padding:0 4px; border-radius:9px; background:var(--amber); color:var(--ink); font-size:11px; line-height:17px; text-align:center; text-decoration:none; }
+  .panA { width:348px; flex:none; background:var(--panel); border-right:1px solid var(--line); padding:14px 14px 12px; display:flex; flex-direction:column; min-height:0; position:relative; }
+
+  /* B: 수업 준비 1·2·3 */
+  .panB { width:392px; flex:none; background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  .step { display:flex; flex-direction:column; border-bottom:1px solid var(--line); min-height:0; } .step.on { flex:1; background:#1b1c21; }
+  .hd { display:flex; align-items:center; gap:12px; padding:12px 14px; width:100%; min-height:66px; } .hd:hover { background:#202127; }
+  .hd .c { width:34px; height:34px; border-radius:50%; background:var(--raised); color:var(--muted); display:grid; place-items:center; font-size:16px; font-weight:700; flex:none; }
+  .step.on .c { background:var(--amber); color:var(--ink); }
+  .hd .t { flex:1; min-width:0; } .hd .t b { display:block; font-size:15.5px; } .hd .t span { color:var(--muted); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .hd > svg { color:var(--muted); transform:rotate(90deg); } .step.on .hd > svg { transform:rotate(-90deg); }
+  .in2 { padding:0 14px 12px; display:none; flex-direction:column; min-height:0; flex:1; } .step.on .in2 { display:flex; }
+
+  /* C: 준비 / 수업 */
+  .seg { display:flex; background:var(--field); border-radius:10px; padding:3px; margin-right:4px; } .seg button { padding:6px 16px; border-radius:8px; font-weight:700; color:var(--muted); display:flex; gap:7px; align-items:center; } .seg svg { width:15px; height:15px; } .seg .on { background:var(--amber); color:var(--ink); }
+  .board { flex:1; display:grid; grid-template-columns:270px 1fr 352px; min-height:0; }
+  .col { min-height:0; display:flex; flex-direction:column; padding:14px; border-right:1px solid var(--line); background:var(--panel); } .col.w { background:var(--bg); } .col:last-child { border:0; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:14px 12px; }
+  .card { min-width:0; position:relative; } .card .th { display:block; width:100%; height:auto; aspect-ratio:16/9; border-radius:8px; } .card p { margin:5px 0 0; line-height:1.35; font-size:13px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .card .add { position:absolute; right:6px; top:6px; background:rgba(16,17,20,.86); }
+  .mini { position:relative; height:176px; flex:none; border-radius:8px; overflow:hidden; margin-top:12px; } .mini svg:not(.i) { width:100%; height:100%; display:block; } .mini span { position:absolute; left:0; right:0; bottom:0; background:rgba(16,17,20,.82); display:flex; align-items:center; gap:4px; padding:2px 6px; } .mini .ib { color:var(--text); }
+  .order { width:290px; flex:none; background:var(--panel); border-right:1px solid var(--line); padding:14px; display:flex; flex-direction:column; min-height:0; }
+  .order .v { min-height:56px; font-size:14.5px; }
+  table { border-collapse:collapse; width:100%; margin-top:14px; min-width:820px; } th, td { text-align:left; padding:9px 12px; border-bottom:1px solid var(--line); vertical-align:top; } th { color:var(--muted); font-weight:600; } td:first-child { color:var(--text); font-weight:600; } td { color:#c6c8d2; }
+  @media (prefers-reduced-motion:reduce) { .toast { transition:none; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="play" viewBox="0 0 24 24"><path d="M7 4.5l12.5 7.5L7 19.5z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path d="M7 5h3.2v14H7zM13.8 5H17v14h-3.2z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="prev" viewBox="0 0 24 24"><path d="M6.5 5v14"/><path d="M18 5.8L9.6 12l8.4 6.2z" fill="currentColor"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="M17.5 5v14"/><path d="M6 5.8L14.4 12 6 18.2z" fill="currentColor"/></symbol>
+  <symbol id="vol" viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6l-5 4z" fill="currentColor"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/></symbol>
+  <symbol id="list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01" stroke-width="3"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.6"/></symbol>
+  <symbol id="right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="repeat" viewBox="0 0 24 24"><path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12"/><path d="M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/></symbol>
+  <symbol id="shuffle" viewBox="0 0 24 24"><path d="M3 6h3c5 0 7 12 12 12h3M3 18h3c1.800 0 3.200-1.5 4.400-3.500M13.600 9.500C14.800 7.500 16.200 6 18 6h3"/><path d="M18.500 3.500L21 6l-2.500 2.500M18.500 15.500L21 18l-2.500 2.500"/></symbol>
+  <symbol id="grid" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="fold" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M16 9l-3 3 3 3"/></symbol>
+  <symbol id="screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/></symbol>
+  <symbol id="s-vol" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice"><rect width="160" height="90" fill="#1d1a33"/><rect y="46" width="160" height="44" fill="#3a2342"/><g fill="#5d5670"><circle cx="80" cy="25" r="7"/><circle cx="87" cy="17" r="9"/><circle cx="99" cy="11" r="11"/><circle cx="115" cy="7" r="13"/></g><path d="M0 90V74l22-10 18 8 20 18zM160 90V70l-20-8-24 12-14 16z" fill="#2a1c33"/><path d="M20 90C46 78 60 54 71 34q9 4 18 0c11 20 25 44 51 56z" fill="#4a2f3d"/><path d="M89 34c11 20 25 44 51 56H96C98 70 92 50 89 34z" fill="#3a2432"/><path d="M71 34q9 4 18 0l1.5 3Q80 41 69.500 37z" fill="#ffb347"/><path d="M77 38c1 10-7 16-7 28 0 8-5 14-9 24h7c3-9 7-15 7-24 0-11 6-17 5-28zM84 38c0 9 5 14 6 24 1 6 0 9 2 14h3c0-6 0-9-1-15-1-10-6-14-6-23z" fill="#ff6a2b"/></symbol>
+  <symbol id="s-water" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice"><rect width="160" height="90" fill="#bfe3f5"/><circle cx="24" cy="20" r="10" fill="#ffc94d"/><path d="M58 90l40-54 42 54z" fill="#6f9d78"/><path d="M98 36l-12 16 8-2 5 5 5-6 7 2z" fill="#fff"/><path d="M0 70c30-8 60 6 160-2v22H0z" fill="#2f7fb8"/><path d="M96 24a9 9 0 0 1 17-4 8 8 0 0 1 12 8H98z" fill="#fff"/></symbol>
+  <symbol id="s-sun" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice"><rect width="160" height="90" fill="#0c1230"/><circle cx="4" cy="45" r="30" fill="#ffb02e"/><g fill="none" stroke="#33406f"><circle cx="4" cy="45" r="52"/><circle cx="4" cy="45" r="80"/><circle cx="4" cy="45" r="118"/></g><circle cx="54" cy="33" r="5" fill="#c98d5b"/><circle cx="82" cy="60" r="8" fill="#4f9be0"/><circle cx="118" cy="28" r="12" fill="#d8a36b"/></symbol>
+  <symbol id="s-plant" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice"><rect width="160" height="90" fill="#dcebc6"/><path d="M0 72h160v18H0z" fill="#7a5233"/><path d="M80 74V34" stroke="#3f7d3a" stroke-width="5"/><path d="M80 48c-26 2-32-14-32-22 20-1 32 8 32 22zM80 38c0-16 12-24 32-22 0 12-10 23-32 22z" fill="#56a24b"/></symbol>
+  <symbol id="s-isle" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice"><rect width="160" height="90" fill="#f4c9a0"/><circle cx="118" cy="40" r="13" fill="#f0673f"/><path d="M0 58h160v32H0z" fill="#28628c"/><path d="M30 60l16-34 10 10 12 24zM78 60l12-22 8 4 10 18z" fill="#4a4d45"/></symbol>
+  <symbol id="s-frac" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice"><rect width="160" height="90" fill="#f6efe0"/><circle cx="54" cy="45" r="28" fill="#e8b04a"/><path d="M54 45V17a28 28 0 0 1 24 42z" fill="#d0533f"/><g fill="#3f6fb0"><rect x="98" y="26" width="16" height="38"/><rect x="118" y="26" width="16" height="38" opacity=".35"/></g></symbol>
+</defs></svg>
+
+<div class="page">
+  <h1>옆 창 시안 3개</h1>
+  <p class="lead">세 시안 모두 흩어진 미리 받기, 자동 받기, 다운로드 창을 ‘받기’ 하나로 합치고 일하는 순서대로 놓았습니다. 순서를 얼마나 강하게 보여 주는지가 다릅니다. 화면 속 버튼은 직접 눌러 볼 수 있습니다.</p>
+  <nav class="jump"><a href="#a">A. 이름표 막대</a><a href="#b">B. 수업 준비 1·2·3</a><a href="#c">C. 준비 화면과 수업 화면</a><a href="#map">지금 기능은 어디로 가나</a></nav>
+
+  <section id="a">
+    <h2>A. 이름표 막대</h2>
+    <p class="idea">지금 구조를 지키면서 아이콘 아래에 이름을 붙이고, 창마다 하는 일 한 줄과 가장 많이 쓰는 버튼 하나만 앞에 둡니다.</p>
+    <div class="scroll"><div class="app" id="appA"></div></div>
+    <div class="notes"><div><b>순서를 아는 방법</b>막대가 위에서 아래로 받기, 내 영상, 재생목록 순서이고 창 맨 아래 버튼이 다음 할 일로 데려갑니다.</div><div><b>좋은 점</b>지금 쓰던 방식과 가장 가까워 새로 익힐 것이 거의 없습니다.</div><div><b>아쉬운 점</b>한 번에 한 창만 보여서 전체 흐름은 눌러 봐야 압니다.</div></div>
+  </section>
+
+  <section id="b">
+    <h2>B. 수업 준비 1·2·3</h2>
+    <p class="idea">옆 창이 하나로 합쳐지고 세 단계가 늘 함께 보입니다. 접힌 단계에도 지금 상태가 적혀 있어 어디까지 준비했는지 바로 압니다.</p>
+    <div class="scroll"><div class="app" id="appB"></div></div>
+    <div class="notes"><div><b>순서를 아는 방법</b>번호를 따라 내려가면 됩니다. 이미 받은 영상이 있으면 2번이나 3번을 바로 눌러도 됩니다.</div><div><b>좋은 점</b>처음 쓰는 선생님도 설명 없이 순서를 알 수 있고, 영상은 계속 크게 보입니다.</div><div><b>아쉬운 점</b>접힌 단계 제목이 자리를 차지해 목록이 한두 줄 짧아집니다.</div></div>
+  </section>
+
+  <section id="c">
+    <h2>C. 준비 화면과 수업 화면</h2>
+    <p class="idea">맨 위에서 ‘준비’와 ‘수업’을 바꿉니다. 준비할 때는 세 칸을 넓게 펼쳐 놓고 일하고, 수업할 때는 영상과 차례만 남깁니다.</p>
+    <div class="scroll"><div class="app" id="appC"></div></div>
+    <div class="notes"><div><b>순서를 아는 방법</b>왼쪽 칸에서 오른쪽 칸으로 옮겨 가고, 끝나면 ‘수업 시작’을 누릅니다.</div><div><b>좋은 점</b>교실 화면에 받기 목록이나 다른 파일 이름이 비치지 않습니다. 준비할 때 썸네일도 가장 크게 보입니다.</div><div><b>아쉬운 점</b>준비하는 동안 영상이 작게 보이고, 바뀌는 곳이 가장 많아 만드는 데 오래 걸립니다.</div></div>
+  </section>
+
+  <section id="map">
+    <h2>지금 기능은 어디로 가나</h2>
+    <p class="idea">없어지는 기능은 없습니다. 자주 안 쓰는 것은 ⋯ 메뉴로 옮깁니다.</p>
+    <div class="scroll"><table>
+      <tr><th>지금</th><th>A</th><th>B</th><th>C</th></tr>
+      <tr><td>위쪽 ‘미리 받기’ 버튼</td><td>받기 창 맨 위 입력칸</td><td>1단계 맨 위 입력칸</td><td>준비 화면 첫째 칸</td></tr>
+      <tr><td>자동 받기, 다운로드 창</td><td>받기 창 한곳</td><td>1단계 한곳</td><td>준비 화면 첫째 칸</td></tr>
+      <tr><td>라이브러리, 폴더 추가, 검색</td><td>내 영상 창</td><td>2단계</td><td>준비 화면 가운데 칸</td></tr>
+      <tr><td>위쪽 ‘폴더’ 버튼(통영상 탐색기)</td><td>내 영상 창의 폴더 제목 옆</td><td>2단계의 폴더 제목 옆</td><td>가운데 칸의 폴더 추가 옆</td></tr>
+      <tr><td>실패 다시, 완료 지우기, 재생 중에는 쉬기</td><td>받기 창의 ⋯</td><td>1단계의 ⋯</td><td>첫째 칸의 ⋯</td></tr>
+      <tr><td>녹화·녹음한 파일, 360° 거르기</td><td>내 영상 창의 찾기 칸</td><td>2단계의 찾기 칸</td><td>가운데 칸의 찾기 칸</td></tr>
+      <tr><td>재생목록 이름 바꾸기, 복제, 삭제, 내보내기, 가져오기</td><td>재생목록 창의 ⋯</td><td>3단계의 ⋯</td><td>셋째 칸의 ⋯</td></tr>
+      <tr><td>반복, 섞기</td><td>재생 버튼 옆</td><td>재생 버튼 옆</td><td>수업 화면 차례표 위</td></tr>
+      <tr><td>옆 창 접기</td><td>켜진 이름을 다시 누르기</td><td>맨 위 접기 버튼</td><td>차례표의 접기 버튼</td></tr>
+    </table></div>
+  </section>
+</div>
+
+<script>
+const I = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><use href="#${n}"/></svg>`;
+const V = {
+  vol:["화산은 왜 폭발할까","4:12","과학 3단원"], water:["물의 순환 한눈에 보기","3:05","과학 3단원"], sun:["태양계 행성 크기 비교","6:40","과학 3단원"],
+  plant:["강낭콩이 자라는 30일","2:18","받은 영상"], isle:["독도의 사계절","5:27","받은 영상"], frac:["분수의 덧셈, 그림으로 이해하기","7:51","수학"]
+};
+const pic = k => `<svg viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><use href="#s-${k}"/></svg>`;
+const th = k => `<span class="th">${pic(k)}<u>${V[k][1]}</u></span>`;
+let pl = ["vol","water","sun"], cur = "vol";
+const st = { A:"get", B:2, C:"prep", menu:null, Bfold:false, Cfold:false };
+
+const topbar = extra => `<div class="bar"><span class="logo">${I("play")}</span><b>ClassPlayer</b>${extra||""}<span class="in">${I("link")}유튜브 링크를 붙여넣으면 바로 재생, 제목을 쓰면 검색</span><button class="btn">${I("play")}붙여넣고 재생</button><button class="btn o">${I("folder")}파일 열기</button></div>`;
+const stage = () => `<div class="stage"><div class="video">${pic(cur)}</div><div class="ctl"><div class="seek">1:26<i></i>${V[cur][1]}</div><div class="r"><button class="ib" aria-label="이전">${I("prev")}</button><button class="ib" aria-label="일시정지">${I("pause")}</button><button class="ib" aria-label="다음">${I("next")}</button><button class="ib" aria-label="소리">${I("vol")}</button><span></span><button class="ib" aria-label="전체화면">${I("full")}</button></div></div></div>`;
+const row = (k, i) => `<button class="v ${k===cur?"now":""}" data-do="play" data-k="${k}"><span class="num">${i+1}</span>${th(k)}<span class="n"><p>${V[k][0]}</p><small>${k===cur?"재생 중":V[k][2]}</small></span></button>`;
+const addBtn = k => { const on = pl.includes(k); return `<button class="ib add ${on?"done":""}" data-do="add" data-k="${k}" title="${on?"재생목록에 담겨 있음":"재생목록에 담기"}" aria-label="${V[k][0]} 재생목록에 담기">${I(on?"check":"plus")}</button>`; };
+const file = k => `<div class="v">${th(k)}<span class="n"><p>${V[k][0]}</p><small>${V[k][2]}</small></span>${addBtn(k)}</div>`;
+
+const getBody = () => `
+  <div style="display:flex;gap:8px"><span class="in">${I("link")}받을 영상 링크</span><button class="btn p">받기</button></div>
+  <div class="sh">지금 받는 중 <em>2</em><span class="sp"></span><button class="ib" title="실패한 것 다시 받기, 다 받은 것 지우기, 유튜브 재생 중에는 쉬기" aria-label="받기 관리">${I("more")}</button></div>
+  <div class="v">${th("plant")}<span class="n"><p>강낭콩이 자라는 30일</p><span class="pg" style="display:block"><i style="width:72%"></i></span></span><small style="color:var(--muted)">72%</small></div>
+  <div class="v">${th("isle")}<span class="n"><p>독도의 사계절</p><span class="pg" style="display:block"><i style="width:18%"></i></span></span><small style="color:var(--muted)">18%</small></div>
+  <div class="sh">새 영상 알아서 받기 <span class="sp"></span><button class="btn s o">${I("plus")}재생목록 연결</button></div>
+  <div class="fl">${I("list")}<span class="n"><p>초등 과학 실험 모음</p><small>새 영상이 올라오면 받음</small></span><span class="sw on" role="img" aria-label="켜짐"></span></div>
+  <div class="fl">${I("list")}<span class="n"><p>내 유튜브 좋아요</p><small>꺼 둠</small></span><span class="sw" role="img" aria-label="꺼짐"></span></div>`;
+const big = `<span class="sp"></span><button class="ib" title="이 폴더를 썸네일로 크게 보기 (통영상 탐색기)" aria-label="썸네일로 크게 보기">${I("grid")}</button>`;
+const libBody = () => `
+  <div style="display:flex;gap:8px"><span class="in">${I("search")}내 영상 찾기</span><button class="btn o">${I("plus")}폴더 추가</button></div>
+  <div class="sh">과학 3단원 <em>3</em>${big}</div>${["vol","water","sun"].map(file).join("")}
+  <div class="sh">받은 영상 <em>2</em>${big}</div>${["plant","isle"].map(file).join("")}
+  <div class="sh">수학 <em>1</em>${big}</div>${file("frac")}`;
+const plHead = key => `<div style="display:flex;align-items:center;gap:6px;position:relative"><button class="btn o" style="flex:1;justify-content:flex-start;min-width:0">3교시 과학<span style="color:var(--muted);font-weight:400">영상 ${pl.length}개</span><span style="margin-left:auto;display:flex;transform:rotate(90deg)">${I("right")}</span></button><button class="ib" data-do="menu" data-k="${key}" aria-label="목록 관리">${I("more")}</button>${st.menu===key?`<div class="menu" style="right:0;top:38px"><button>새 재생목록</button><button>이름 바꾸기</button><button>복제</button><button>파일로 내보내기</button><button>파일에서 가져오기</button><button>삭제</button></div>`:""}</div>`;
+const playRow = `<div style="display:flex;gap:6px;margin:10px 0 6px"><button class="btn p" style="flex:1" data-do="first">${I("play")}처음부터 재생</button><button class="ib on" title="목록 반복 켜짐" aria-label="목록 반복">${I("repeat")}</button><button class="ib" title="섞어서 재생" aria-label="섞어서 재생">${I("shuffle")}</button></div>`;
+
+function A(){
+  const T = { get:["받기","down","유튜브 영상을 파일로 받아 두면 수업 때 인터넷이 느려도 끊기지 않습니다."],
+              lib:["내 영상","film","이 컴퓨터에 있는 영상과 음악입니다. ＋를 누르면 재생목록에 담깁니다."],
+              list:["재생목록","list","수업 순서대로 담아 두면 다음 영상으로 이어서 재생합니다."] };
+  const go = { get:["lib","받은 영상 보러 가기"], lib:["list",`재생목록에서 순서 정하기`], list:null }[st.A];
+  const body = { get:getBody, lib:libBody, list:()=>plHead("A")+playRow+pl.map(row).join("") };
+  const p = T[st.A];
+  appA.innerHTML = topbar() + `<div class="mid"><div class="railA">${Object.entries(T).map(([k,t])=>`<button class="${k===st.A?"on":""}" data-do="A" data-k="${k}">${I(t[1])}${t[0]}${k==="get"?"<u>2</u>":""}</button>`).join("")}</div>
+    ${p?`<div class="panA"><div class="pt">${p[0]}</div><div class="pd">${p[2]}</div><div class="body">${body[st.A]()}</div>${go?`<button class="go" data-do="A" data-k="${go[0]}" data-stay="1">${go[1]}${I("right")}</button>`:""}</div>`:""}${stage()}</div><div class="toast"></div>`;
+}
+function B(){
+  const S = [["영상 받기","2개 받는 중", getBody, "2단계: 영상 고르기"],["영상 고르기",`내 영상 6개 중 ${pl.length}개 담음`, libBody, "3단계: 순서대로 재생하기"],["순서대로 재생하기",`3교시 과학, 영상 ${pl.length}개`, ()=>plHead("B")+playRow+pl.map(row).join(""), ""]];
+  const slim = `<div class="railA">${["받기","고르기","재생"].map((n,i)=>`<button class="${st.B===i+1?"on":""}" data-do="B" data-k="${i+1}"><b style="font-size:19px;line-height:1.2">${i+1}</b>${n}</button>`).join("")}</div>`;
+  appB.innerHTML = topbar() + `<div class="mid">` + (st.Bfold ? slim : `<div class="panB"><div style="display:flex;align-items:center;padding:8px 10px 8px 14px;border-bottom:1px solid var(--line)"><b style="flex:1;font-size:14px">수업 준비</b><button class="ib" data-do="Bfold" title="접기" aria-label="옆 창 접기">${I("fold")}</button></div>${S.map((s,i)=>`<div class="step ${st.B===i+1?"on":""}"><button class="hd" data-do="B" data-k="${i+1}" aria-expanded="${st.B===i+1}"><span class="c">${i+1}</span><span class="t"><b>${s[0]}</b><span>${s[1]}</span></span>${I("right")}</button><div class="in2"><div class="body">${st.B===i+1?s[2]():""}</div>${s[3]?`<button class="go" data-do="B" data-k="${i+2}">${s[3]}${I("right")}</button>`:""}</div></div>`).join("")}</div>`) + `${stage()}</div><div class="toast"></div>`;
+}
+function C(){
+  const seg = `<div class="seg"><button class="${st.C==="prep"?"on":""}" data-do="C" data-k="prep">${I("folder")}준비</button><button class="${st.C==="class"?"on":""}" data-do="C" data-k="class">${I("screen")}수업</button></div>`;
+  const card = k => `<div class="card">${th(k)}${addBtn(k)}<p>${V[k][0]}</p></div>`;
+  const prep = `<div class="board"><div class="col"><div class="pt">받기</div><div class="pd">링크를 넣으면 파일로 저장합니다.</div><div class="body">${getBody()}</div></div>
+    <div class="col w"><div class="pt">내 영상</div><div class="pd">＋를 누르면 오른쪽 재생목록에 담깁니다.</div><div style="display:flex;gap:8px;margin-bottom:14px"><span class="in">${I("search")}내 영상 찾기</span><button class="btn o">${I("plus")}폴더 추가</button><button class="btn o" title="통영상 탐색기" aria-label="썸네일로 크게 보기">${I("grid")}</button></div><div class="body"><div class="grid">${Object.keys(V).map(card).join("")}</div></div></div>
+    <div class="col"><div class="pt">재생목록</div><div class="pd">위에서부터 차례로 재생합니다.</div>${plHead("C")}<div class="body" style="margin-top:8px">${pl.map(row).join("")}</div><div class="mini">${pic(cur)}<span><button class="ib" aria-label="일시정지">${I("pause")}</button>${V[cur][0]}</span></div><button class="btn p" style="height:46px;font-size:15px;margin-top:12px" data-do="C" data-k="class">${I("play")}수업 시작</button></div></div>`;
+  const cls = st.Cfold ? `<div class="mid"><div class="railA" style="width:48px"><button class="ib" style="height:34px;width:34px" data-do="Cfold" title="차례표 펴기" aria-label="차례표 펴기">${I("list")}</button></div>${stage()}</div>` : `<div class="mid"><div class="order"><div style="display:flex;align-items:center"><div class="pt" style="flex:1">3교시 과학</div><button class="ib on" aria-label="목록 반복">${I("repeat")}</button><button class="ib" aria-label="섞어서 재생">${I("shuffle")}</button><button class="ib" data-do="Cfold" title="접기" aria-label="차례표 접기">${I("fold")}</button></div><div class="pd">영상 ${pl.length}개</div><div class="body">${pl.map(row).join("")}</div></div>${stage()}</div>`;
+  appC.innerHTML = (st.C==="prep" ? topbar(seg) : `<div class="bar"><span class="logo">${I("play")}</span><b>ClassPlayer</b>${seg}</div>`) + (st.C==="prep"?prep:cls) + `<div class="toast"></div>`;
+}
+const appA = document.getElementById("appA"), appB = document.getElementById("appB"), appC = document.getElementById("appC");
+const draw = () => { const keep = [...document.querySelectorAll(".app .body")].map(b=>b.scrollTop); A(); B(); C(); document.querySelectorAll(".app .body").forEach((b,i)=>b.scrollTop = keep[i]||0); };
+function toast(app, text){ const t = app.querySelector(".toast"); t.textContent = text; requestAnimationFrame(()=>t.classList.add("on")); setTimeout(()=>t.classList.remove("on"),1600); }
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-do]"), app = e.target.closest(".app");
+  if(!b){ if(st.menu){ st.menu = null; draw(); } return; }
+  const {do:d, k} = b.dataset; let msg = "";
+  if(d!=="menu") st.menu = null;
+  if(d==="A") st.A = (st.A===k && !b.dataset.stay) ? "" : k;
+  if(d==="B"){ st.B = +k; st.Bfold = false; }
+  if(d==="Bfold") st.Bfold = true;
+  if(d==="Cfold") st.Cfold = !st.Cfold;
+  if(d==="C") st.C = k;
+  if(d==="menu") st.menu = st.menu===k ? null : k;
+  if(d==="play") cur = k;
+  if(d==="first") cur = pl[0] || cur;
+  if(d==="add"){ if(pl.includes(k)){ pl = pl.filter(x=>x!==k); msg = "재생목록에서 뺐습니다"; } else { pl.push(k); msg = "‘3교시 과학’에 담았습니다"; } }
+  draw(); if(msg) toast(app, msg);
+});
+draw();
+</script>
+</body>
+</html>

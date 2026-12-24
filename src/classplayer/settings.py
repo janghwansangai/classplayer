@@ -1,6 +1,7 @@
 """QSettings 기반 사용자 설정."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -72,11 +73,21 @@ class Settings:
     # --- 스트리밍 ---
     @property
     def stream_max_height(self) -> int:
-        return int(self.q.value("stream/max_height", 1080))
+        """유튜브 최대 화질. 0 = 자동 (인터넷 속도와 화면 크기에 맞춤, player.quality.auto_height)."""
+        return int(self.q.value("stream/max_height", 0))
 
     @stream_max_height.setter
     def stream_max_height(self, h: int) -> None:
         self.q.setValue("stream/max_height", int(h))
+
+    @property
+    def net_mbps(self) -> float:
+        """유튜브를 볼 때 잰 인터넷 속도 (Mbps, 0 = 아직 모름)."""
+        return float(self.q.value("stream/net_mbps", 0.0) or 0.0)
+
+    @net_mbps.setter
+    def net_mbps(self, v: float) -> None:
+        self.q.setValue("stream/net_mbps", round(float(v), 1))
 
     @property
     def sponsorblock_categories(self) -> list[str]:
@@ -130,8 +141,30 @@ class Settings:
         self.q.setValue("play/hwdec", mode)
 
     @property
+    def play_quality(self) -> str:
+        """재생 품질: auto / high / balanced / fast (player.quality.QUALITY_MODES)."""
+        return str(self.q.value("play/quality", "auto"))
+
+    @play_quality.setter
+    def play_quality(self, mode: str) -> None:
+        self.q.setValue("play/quality", mode)
+
+    @property
+    def quality_memory(self) -> dict[str, str]:
+        """'자동'이 재 본 결과: "그래픽 카드|영상 무게" → 알맞은 단계."""
+        try:
+            d = json.loads(str(self.q.value("play/quality_memory", "") or "{}"))
+            return {str(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
+        except ValueError:
+            return {}
+
+    @quality_memory.setter
+    def quality_memory(self, d: dict[str, str]) -> None:
+        self.q.setValue("play/quality_memory", json.dumps(d, ensure_ascii=False))
+
+    @property
     def display_sync(self) -> bool:
-        """화면 박자 맞춤 (부드러운 재생). 기본: 윈도우 켬, 맥 끔 (player.mpv_widget.display_sync_default)."""
+        """화면 박자 맞춤 (부드러운 재생). 기본: 켬 (player.mpv_widget.display_sync_default)."""
         from classplayer.player.mpv_widget import display_sync_default
         return self.q.value("play/display_sync", display_sync_default(), type=bool)
 

@@ -405,9 +405,9 @@ def test_cloud_plan_choices():
 
 
 def test_display_sync_rules():
-    """화면 박자 맞춤: 윈도우만 기본으로 켜고, 화면 교체가 박자에 안 묶인 PC 면 저절로 끈다."""
+    """화면 박자 맞춤: 윈도우·맥 기본 켬(주사 시계), 화면 교체가 박자에 안 묶인 PC 면 저절로 끈다."""
     from classplayer.player.mpv_widget import display_sync_default, sync_trouble
-    assert display_sync_default("win32") and not display_sync_default("darwin")
+    assert display_sync_default("win32") and display_sync_default("darwin") and not display_sync_default("linux")
     assert sync_trouble(60.0, 59.94, 0.03) == ""                       # 잘 되는 윈도우 60Hz
     assert sync_trouble(144.0, 143.9, 0.08) == ""
     assert "Hz" in sync_trouble(120.0, 109.5, 0.4)                       # 맥 실측 (교체가 박자에 안 묶임)
@@ -641,3 +641,181 @@ def test_youtube_held_audio_replaced_then_upgraded():
     rs = resolve_info(info, "https://youtu.be/abc")
     assert "itag=139" in rs.audio_url and "itag=251" in rs.audio_later
     assert rs.audio_later_at > real and rs.available_at < real
+
+
+# ---------------------------------------------------------------- 재생 품질·화면 박자 (2026-12-24)
+def test_quality_tiers_set_the_same_options():
+    from classplayer.player.quality import QUALITY_MODES, TIER_OPTIONS, TIERS
+    keys = {frozenset(v) for v in TIER_OPTIONS.values()}
+    assert len(keys) == 1                       # 단계를 오가도 앞 단계의 값이 남지 않는다
+    assert set(TIERS) == set(TIER_OPTIONS) == set(QUALITY_MODES) - {"auto"}
+
+
+def test_quality_starting_tier_by_gpu():
+    from classplayer.player.quality import starting_tier
+    assert starting_tier("Apple M4 Pro (OpenGL 4.1 Metal)", False) == "high"
+    assert starting_tier("Intel(R) UHD Graphics 620 (OpenGL 4.6)", False) == "balanced"
+    assert starting_tier("", False) == "balanced"
+    assert starting_tier("llvmpipe", True) == "fast"
+
+
+def test_quality_judged_by_measured_cost():
+    from classplayer.player.quality import judge_tier
+    assert judge_tier("high", 3.0, 33.3) == "high"
+    assert judge_tier("high", 24.0, 33.3) == "balanced"         # 버거우면 낮춤
+    assert judge_tier("high", 8.0, 16.7) == "high"              # 빠른 카드도 한가하면 속도를 낮춰 길게 나온다
+    assert judge_tier("balanced", 1.0, 33.3) == "high"          # 여유가 많으면 올림
+    assert judge_tier("balanced", 1.0, 33.3, drops=6) == "fast"
+    assert judge_tier("fast", 30.0, 16.7) == "fast"             # 더 낮출 곳이 없음
+
+
+def test_quality_load_class():
+    from classplayer.player.quality import load_class
+    assert load_class(1920, 1080, 60) == "normal"
+    assert load_class(3840, 2160, 29.97) == "normal"
+    assert load_class(3840, 2160, 59.94) == "heavy"
+    assert load_class(7680, 3840, 30) == "heavy"
+
+
+def test_auto_stream_height():
+    from classplayer.player.quality import auto_height, blend_rate, lower_height
+    assert auto_height(0, 2160) == 1080                 # 아직 속도를 모름
+    assert auto_height(100, 1964) == 2160               # 맥북 레티나
+    assert auto_height(100, 1080) == 1080               # 화면보다 큰 화질은 받지 않음
+    assert auto_height(12, 2160) == 1080
+    assert auto_height(5, 1080) == 720
+    assert auto_height(1, 1080) == 480
+    assert lower_height(1080) == 720 and lower_height(480) == 0
+    assert blend_rate(0, 30) == 30 and blend_rate(50, 0) == 50
+    assert 50 - blend_rate(50, 10) > blend_rate(10, 50) - 10 - 20       # 느려진 것을 더 빨리 믿는다
+
+
+def test_measured_display_rate_ignores_missed_ticks():
+    from classplayer.player.vsync import measured_rate
+    t, times = 0.0, []
+    for i in range(60):
+        t += (2 if i in (10, 30) else 1) / 59.94
+        times.append(t)
+    assert abs(measured_rate(times) - 59.94) < 0.01
+    assert measured_rate(times[:5]) == 0.0
+
+
+def test_clock_stops_calling_after_close():
+    import time
+    from classplayer.player.vsync import DisplayClock
+
+    class Fake(DisplayClock):
+        def start(self):
+            self.running = True
+            return True
+    n = []
+    c = Fake(lambda: n.append(1))
+    c.start()
+    c._tick()
+    c.close()
+    c._tick()
+    assert n == [1] and time
+
+
+def test_stream_cache_auto_uses_lower_saved_height(tmp_path, monkeypatch):
+    from classplayer.youtube import stream as st
+    monkeypatch.setattr(st.QStandardPaths, "writableLocation", lambda *_a: str(tmp_path))
+    r = st.StreamResolver(None, 1080)
+    rs = st.ResolvedStream(url="u", video_url="https://x/y?expire=9999999999", height=1080)
+    r._store(("u", 1080), rs)
+    r.max_height = 2160
+    assert r.cached("u") is None
+    r.auto = True
+    assert r.cached("u").height == 1080          # 수업 전에 열어 둔 영상은 자동 화질이 올라가도 바로 열린다
+    r.forget("u")
+    assert r.cached("u") is None
+
+
+def test_command_thread_keeps_order_and_survives_errors():
+    """mpv 명령 스레드: 시킨 차례대로 하고, 하나가 실패해도 다음 일을 하며, 닫은 뒤에는 아무것도 안 한다."""
+    from classplayer.player.commands import CommandThread
+    errors, done = [], []
+    t = CommandThread(errors.append)
+    for i in range(50):
+        t.do(lambda i=i: done.append(i))
+    t.do(lambda: 1 / 0)
+    t.do(lambda: 1 / 0, quiet=True)
+    t.do(lambda: done.append("끝"))
+    assert t.flush()
+    assert done == [*range(50), "끝"]
+    assert len(errors) == 1 and isinstance(errors[0], ZeroDivisionError)
+    t.close()
+    t.do(lambda: done.append("닫은 뒤"))
+    assert not t.flush(0.05) and done[-1] == "끝"
+
+
+def test_playlist_move_to_keeps_playing_item(tmp_path):
+    from classplayer.library.playlist import PlaylistStore
+
+    s = PlaylistStore(path=tmp_path / "p.json")
+    name = s.names()[0]
+    for x in "abcd":
+        s.add(name, f"/v/{x}.mp4")
+    s.start(name, 1)                                   # b 를 재생 중
+    s.move_to(name, 3, 0)                              # d 를 맨 앞으로
+    assert [Path(i.target).stem for i in s.get(name).items] == ["d", "a", "b", "c"]
+    assert s.index == 2                                # 재생 중 표시는 b 를 따라간다
+    s.move_to(name, 2, 99)                             # 끝을 넘으면 맨 뒤
+    assert [Path(i.target).stem for i in s.get(name).items] == ["d", "a", "c", "b"] and s.index == 3
+    assert s.move_to(name, 7, 0) == 7                  # 없는 줄이면 그대로
+
+
+def test_library_titles_and_path_key():
+    import unicodedata
+
+    from classplayer.library.library import clean_title, path_key
+
+    assert clean_title("강낭콩이 자라는 30일 [aBcDeFgHiJk].mp4") == "강낭콩이 자라는 30일"
+    assert clean_title("독도의 사계절 [녹화 00-10~00-30].mp4") == "독도의 사계절 [녹화 00-10~00-30]"
+    assert clean_title("3.5배 확대.mp4") == "3.5배 확대"
+    assert clean_title("[aBcDeFgHiJk].mp4")             # 제목이 비면 파일 이름이라도
+    a = "/영상/과학.mp4"
+    assert path_key(unicodedata.normalize("NFD", a)) == path_key(a) == path_key("/영상/./과학.mp4")
+
+
+def test_get_settings_summary():
+    from types import SimpleNamespace
+
+    from classplayer.ui.get_panel import settings_summary
+
+    s = SimpleNamespace(download_preset="mp4_1080", download_subtitles=True, download_dir="/v")
+    assert "1080p" in settings_summary(s) and "자막 포함" in settings_summary(s)
+    s.download_preset = "audio"
+    assert "자막" not in settings_summary(s)            # 소리만 받을 때는 자막이 없다
+
+
+def test_clock_notices_when_ticks_stop():
+    import time
+
+    from classplayer.player.vsync import DisplayClock
+
+    c = DisplayClock(lambda: None)
+    assert not c.stalled()                             # 꺼져 있으면 끊긴 것이 아니다
+    c.running = True
+    c._t_start = time.perf_counter()
+    c._tick()
+    assert not c.stalled()
+    time.sleep(0.05)
+    assert c.stalled(0.03)                             # 모니터가 꺼졌다 켜져 신호가 멈춘 경우
+
+
+def test_quality_one_busy_moment_is_not_remembered():
+    from classplayer.player.quality import LIMIT_DAYS, remember_tier
+
+    m: dict[str, str] = {}
+    assert remember_tier(m, "g|normal", "high", "balanced", 100) == "high"      # 한 번 버거움: 다음 영상은 다시 최고 화질
+    assert remember_tier(m, "g|normal", "high", "high", 100) == "high"          # 괜찮았으면 센 것을 지운다
+    for _ in range(2):
+        assert remember_tier(m, "g|normal", "high", "balanced", 100) == "high"
+    assert remember_tier(m, "g|normal", "high", "balanced", 100) == "balanced"  # 세 번 잇달아 버거우면 낮춰 기억
+    assert remember_tier(m, "g|normal", "balanced", "high", 101) == "balanced"  # 얼마 동안은 다시 올리지 않고
+    assert remember_tier(m, "g|normal", "balanced", "high", 100 + LIMIT_DAYS) == "high"   # 한 달 뒤 다시 해 본다
+    # 예전 시험판이 남긴 기억('|최고')에 묶이지 않는다
+    old = {"g|normal": "fast", "g|normal|최고": "fast"}
+    assert remember_tier(old, "g|normal", "fast", "balanced", 100) == "balanced"
+    assert remember_tier(old, "g|normal", "balanced", "high", 100) == "high"
