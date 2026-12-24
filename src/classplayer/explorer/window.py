@@ -44,6 +44,13 @@ ROLE_PATH = Qt.ItemDataRole.UserRole + 7
 _FORCE_ACTIVE = bool(os.environ.get("CLASSPLAYER_EXPLORER_FORCE_ACTIVE"))
 
 
+def _mtime(folder: str) -> int:
+    try:
+        return os.stat(folder).st_mtime_ns
+    except OSError:
+        return 0
+
+
 class _Lister(QObject):
     """폴더 읽기를 작업 스레드에서 (드라이브·네트워크 폴더는 몇 초 걸릴 수 있다)."""
     listed = Signal(int, str, object, str)
@@ -113,6 +120,8 @@ class ExplorerWindow(QMainWindow):
         self.setMinimumSize(720, 460)
         self.quitting = False
         self._folder = ""
+        self._listed = ""                 # 작업 스레드가 목록을 불러온 폴더 (감시는 이 폴더에만 건다)
+        self._folder_time = 0
         self._gen = 0
         self._back: list[str] = []
         self._fwd: list[str] = []
@@ -340,8 +349,8 @@ class ExplorerWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
         self.view.setFocus()
-        if self._folder:
-            self._watch(self._folder)
+        if self._folder and self._listed == self._folder:
+            self._watch(self._folder)          # (아직 불러오는 중이면 _on_listed 가 건다)
         if self.ql.player is None:
             self._prewarm.start()        # Space 가 바로 되게 mpv 를 미리 (사용자가 잠시 손을 뗐을 때 한 번)
 
@@ -427,6 +436,9 @@ class ExplorerWindow(QMainWindow):
             self._back.append(self._folder)
             self._fwd.clear()
         same = _norm(folder) == _norm(self._folder)
+        if not same:
+            self._unwatch()
+            self._listed = ""
         if not keep_view:
             self.ql.close_preview()
         self._folder = folder
@@ -449,9 +461,8 @@ class ExplorerWindow(QMainWindow):
             self._loading_timer.start()
         import time
         self.listed_at = time.perf_counter()
+        self._folder_time = _mtime(folder)
         self.lister.list(folder, self._gen)
-        if self.isVisible():
-            self._watch(folder)
         self._remember_recent(folder)
 
     def _on_listed(self, gen: int, folder: str, entries: list, err: str) -> None:
@@ -460,6 +471,11 @@ class ExplorerWindow(QMainWindow):
             return                       # 그사이 다른 폴더로 이동
         self.list_ms = (time.perf_counter() - self.listed_at) * 1000
         self._loading_timer.stop()
+        self._listed = folder
+        if self.isVisible():
+            self._watch(folder)
+            if _mtime(folder) != self._folder_time:
+                self._watch_timer.start()      # 불러오는 동안(감시를 걸기 전) 파일이 들고 났다
         cur = self._current_entry()
         keep_path = self._select_after or (cur.path if cur else "")
         self.model.set_entries(sort_entries(entries, self._sort))
@@ -512,6 +528,10 @@ class ExplorerWindow(QMainWindow):
             self.navigate(self._folder, push=False, keep_view=True)
 
     def _watch(self, folder: str) -> None:
+        """폴더 감시. 감시를 걸면 그 자리에서 폴더를 열어 보므로, 작업 스레드가 목록을 불러온 뒤에만 부를 것
+        (맥이 '폴더 접근 허용' 을 묻는 동안 화면 스레드가 붙잡힌다)."""
+        if self.watcher.directories() == [folder]:
+            return
         self._unwatch()
         try:
             self.watcher.addPath(folder)

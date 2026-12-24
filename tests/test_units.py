@@ -93,8 +93,7 @@ def test_stitch_params_json_roundtrip():
 
 
 def test_playlist_order(tmp_path):
-    from PySide6.QtCore import QCoreApplication
-    QCoreApplication.instance() or QCoreApplication([])
+    _qt_app()
     from classplayer.library.playlist import PlaylistStore
     st = PlaylistStore(path=tmp_path / "pl.json")
     name = st.names()[0]
@@ -115,8 +114,7 @@ def test_playlist_order(tmp_path):
 
 
 def test_playlist_manage_and_m3u(tmp_path):
-    from PySide6.QtCore import QCoreApplication
-    QCoreApplication.instance() or QCoreApplication([])
+    _qt_app()
     from classplayer.library.playlist import PlaylistStore
     st = PlaylistStore(path=tmp_path / "pl.json")
     a = st.create("3학년 과학")
@@ -819,3 +817,89 @@ def test_quality_one_busy_moment_is_not_remembered():
     old = {"g|normal": "fast", "g|normal|최고": "fast"}
     assert remember_tier(old, "g|normal", "fast", "balanced", 100) == "balanced"
     assert remember_tier(old, "g|normal", "balanced", "high", 100) == "high"
+
+
+def _qt_app():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def _spin(app, until, secs: float = 5.0) -> bool:
+    import time
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        app.processEvents()
+        if until():
+            return True
+        time.sleep(0.005)
+    return False
+
+
+def test_library_does_not_wait_for_a_blocked_folder(tmp_path, monkeypatch):
+    """맥이 '폴더 접근 허용' 을 묻는 동안(폴더 열기가 돌아오지 않음)에도 창은 바로 만들어져야 한다."""
+    import threading
+    import time
+    from classplayer.library import library as L
+    app = _qt_app()
+    a, b = tmp_path / "가", tmp_path / "나"
+    a.mkdir()
+    b.mkdir()
+    (a / "하나.mp4").write_bytes(b"0")
+    (b / "둘.mp4").write_bytes(b"0")
+    allow, calls, real = threading.Event(), [], L.scan_folders
+
+    def blocked(folders, **kw):
+        calls.append(list(folders))
+        if str(a) in folders:
+            allow.wait(20)
+        return real(folders, **kw)
+    monkeypatch.setattr(L, "scan_folders", blocked)
+    t = time.monotonic()
+    p = L.LibraryPanel([str(a)])
+    for _ in range(5):
+        p.rescan()                                  # 기다리는 동안 앱을 오가도 쌓이지 않는다
+    assert time.monotonic() - t < 3
+    assert p._watcher.directories() == [] and not p._scanned       # 아직 폴더를 열지 않았다
+    assert _spin(app, lambda: len(calls) == 1)
+    # 막힌 폴더를 빼고 다른 폴더를 넣으면 기다리지 않고 바로 보인다
+    p.remove_folder(str(a), confirm=False)
+    p.add_folder(str(b))
+    assert _spin(app, lambda: [e.name for e in p._entries] == ["둘.mp4"])
+    assert p._watcher.directories() == [str(b)]
+    allow.set()                                     # 늦게 온 옛 결과는 버린다
+    _spin(app, lambda: False, 0.3)
+    assert [e.name for e in p._entries] == ["둘.mp4"] and p._watcher.directories() == [str(b)]
+
+
+def test_library_notices_files_added_while_scanning(tmp_path, monkeypatch):
+    from classplayer.library import library as L
+    app = _qt_app()
+    (tmp_path / "하나.mp4").write_bytes(b"0")
+    real, n = L.scan_folders, []
+
+    def scan(folders, **kw):
+        out = real(folders, **kw)
+        n.append(1)
+        if len(n) == 1:
+            (tmp_path / "둘.mp4").write_bytes(b"0")     # 훑은 뒤, 감시를 걸기 전에 생긴 파일
+        if len(n) == 2:
+            raise RuntimeError("시험")                  # 뜻밖의 오류가 나도 다음 훑기는 된다
+        return out
+    monkeypatch.setattr(L, "scan_folders", scan)
+    monkeypatch.setattr("threading.excepthook", lambda *_: None)
+    p = L.LibraryPanel([str(tmp_path)])
+    p._rescan_timer.setInterval(50)
+    assert _spin(app, lambda: len(n) >= 2 and p._scan_busy is None)
+    assert [e.name for e in p._entries] == ["하나.mp4"]
+    (tmp_path / "셋.mp4").write_bytes(b"0")             # 감시가 걸려 있어 저절로 다시 훑는다
+    assert _spin(app, lambda: len(p._entries) == 3, 8)
+
+
+def test_explorer_watches_only_after_listing(tmp_path, monkeypatch):
+    import inspect
+    from classplayer.explorer import window as W
+    src = inspect.getsource(W.ExplorerWindow.navigate)
+    assert "self._watch(" not in src and "self.lister.list(" in src       # 감시는 목록을 불러온 뒤(_on_listed)
+    assert W._mtime(str(tmp_path)) > 0 and W._mtime(str(tmp_path / "없음")) == 0

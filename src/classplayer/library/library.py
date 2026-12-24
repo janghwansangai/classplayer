@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -133,8 +134,22 @@ def _human_size(n: int) -> str:
     return f"{n:.1f}PB"
 
 
+def folder_times(dirs: list[str]) -> dict[str, int]:
+    """폴더 → 수정 시각 (없는 폴더는 뺀다). 훑는 사이에 파일이 들고 났는지 견줄 때 쓴다."""
+    out: dict[str, int] = {}
+    for d in dirs:
+        try:
+            st = os.stat(d)
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            out[d] = st.st_mtime_ns
+    return out
+
+
 class _ScanNotifier(QObject):
-    done = Signal(object, object)           # 목록, 이미 만들어 둔 썸네일·길이
+    # 몇 번째 훑기, 목록(훑지 못했으면 None), 이미 만들어 둔 썸네일·길이, 훑기 직전의 폴더 수정 시각
+    done = Signal(int, object, object, object)
     thumb = Signal(str, str, float, bool)   # path, 썸네일 파일, 길이(초), 360도 여부
 
 
@@ -366,6 +381,9 @@ class LibraryPanel(SidePanel):
         self.body.addWidget(self.list, 1)
         # 새로 고침 버튼 대신: 폴더 안 파일이 바뀌면(맨 위 단계) 잠시 뒤 다시 훑고, 앱으로 돌아올 때도 다시 훑는다
         self._last_scan = 0.0
+        self._scan_no = 0
+        self._scan_busy: tuple | None = None     # 지금 훑고 있는 폴더들
+        self._scan_again = False
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(lambda _p: self._rescan_timer.start())
         self._rescan_timer = QTimer(self)
@@ -500,31 +518,53 @@ class LibraryPanel(SidePanel):
             self.rescan()
 
     def _watch(self, dirs: list[str]) -> None:
-        old = self._watcher.directories()
-        if old:
-            self._watcher.removePaths(old)
-        ok = [d for d in dirs if os.path.isdir(d)]
-        if ok:
-            self._watcher.addPaths(ok)
+        """폴더 감시. 감시를 걸면 그 자리에서 폴더를 열어 보므로, 작업 스레드가 먼저 열어 본 폴더만 넘길 것
+        (맥이 '폴더 접근 허용' 을 묻는 동안 화면 스레드가 붙잡혀 앱 창이 뜨지 않던 원인)."""
+        have, want = set(self._watcher.directories()), set(dirs)
+        if have - want:
+            self._watcher.removePaths(sorted(have - want))
+        if want - have:
+            self._watcher.addPaths(sorted(want - have))
 
     def rescan(self) -> None:
         folders = list(dict.fromkeys(self._folders))
         saved = [d for d in dict.fromkeys(self._extra) if d not in folders]
         self._last_scan = time.monotonic()
-        self._watch(folders + saved)
+        key = (tuple(folders), tuple(saved))
+        if self._scan_busy == key:             # 같은 폴더를 훑는 중 (권한 창·느린 드라이브를 기다릴 때 쌓이지 않게)
+            self._scan_again = True
+            return
+        self._scan_busy, self._scan_again = key, False
+        self._scan_no += 1
+        no = self._scan_no
 
         def work() -> None:
-            entries = scan_folders(folders, saved_folders=saved)
-            meta = {}
-            for e in entries:                  # 캐시 파일 읽기도 여기서 (목록이 길면 화면이 멈칫하던 원인)
-                c = self.thumbs.get(e.path)
-                if c:
-                    meta[e.path] = c
-            self._notifier.done.emit(entries, meta)
+            entries, meta, times = None, {}, {}
+            try:
+                times = folder_times(folders + saved)
+                found = scan_folders(folders, saved_folders=saved)
+                for e in found:                # 캐시 파일 읽기도 여기서 (목록이 길면 화면이 멈칫하던 원인)
+                    c = self.thumbs.get(e.path)
+                    if c:
+                        meta[e.path] = c
+                entries = found
+            finally:                           # 뜻밖의 오류가 나도 알려야 다음 훑기가 막히지 않는다
+                self._notifier.done.emit(no, entries, meta, times)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_scanned(self, entries: object, meta: object) -> None:
+    def _on_scanned(self, no: int, entries: object, meta: object, times: object) -> None:
+        if no != self._scan_no:                # 그사이 폴더를 넣거나 뺐다: 새로 훑은 결과를 쓴다
+            return
+        self._scan_busy = None
+        dirs = dict(times)  # type: ignore[call-overload]
+        self._watch(list(dirs))
+        if self._scan_again:
+            self.rescan()
+        elif folder_times(list(dirs)) != dirs:     # 훑는 동안(감시를 걸기 전) 파일이 들고 났다
+            self._rescan_timer.start()
+        if entries is None:
+            return
         same = self._scanned and entries == self._entries
         self._scanned = True
         self._entries = list(entries)  # type: ignore[arg-type]
